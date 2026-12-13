@@ -1,8 +1,9 @@
 # ttrpg-engine
 
-A terminal table roller for Mothership: weighted bags and ranged tables loaded
-from TOML, drawn from an interactive shell or one-shot commands, with the state
-of each game saved as a named session.
+A terminal table roller for Mothership: weighted bags, ranged tables and
+ratchets (scores like The Bends, kept per player) loaded from TOML, used from an
+interactive shell or one-shot commands, with the state of each game saved as a
+named session.
 
 ## Commands
 
@@ -18,11 +19,16 @@ sessions directory (default: platform data dir + `ttrpg-engine/sessions`).
 
 ## Layout
 
-- `src/modules/config/` – finds the config root, loads `bags/*.toml` and
-  `tables/*.toml` through figment, fingerprints each file.
+- `src/modules/config/` – finds the config root, loads `bags/`, `tables/`,
+  `ratchets/` and `players/` through figment, fingerprints each file, and
+  refuses a name used by more than one bag, table or shared ratchet.
 - `src/modules/bags/`, `src/modules/tables/` – `Bag` and `Table`, both `Draw`.
   They (de)serialize through `BagFile` / `RowsFile`, the same shape as the TOML,
   so a saved session and a config file share one format.
+- `src/modules/ratchets/`, `src/modules/players/` – `Ratchet` (a level with a
+  check or thresholds) and `Player` (one person's own copies of ratchets,
+  named `alice/bends` at the prompt). A ratchet any player names has no
+  shared copy.
 - `src/modules/persistence/` – `SessionFile` (what is saved, `capture`/`restore`)
   and `SessionStore` (atomic save, versioned load).
 - `src/modules/shell.rs` – commands; autosaves through a callback after any
@@ -30,8 +36,10 @@ sessions directory (default: platform data dir + `ttrpg-engine/sessions`).
 - `src/main.rs` – wires config → saved session → shell.
 
 Behaviour that is easy to break:
-- A saved bag/table is restored only if its file's fingerprint is unchanged;
-  otherwise it starts as the file has it and a note goes to stderr.
+- A saved bag/table/ratchet is restored only if its file's fingerprint is
+  unchanged; otherwise it starts as the file has it and a note goes to stderr.
+  A player's copy of a ratchet needs both the player's file and the ratchet's
+  file unchanged.
 - A session file that exists but will not load stops the program: carrying on
   would overwrite it on the first draw.
 - One-shot commands print only their answer on stdout; notes go to stderr.
@@ -193,6 +201,4 @@ Fix these in code you are already changing. Don't sweep them up in an unrelated 
   minor lints.
 - `Bag::try_new` / `Table::try_new` take a `unique: bool`. An enum would read
   better at call sites.
-- `shell::Session::new` panics on duplicate names, which come from the config
-  (user input). This should be a `LoadError`.
 - `StoreError::Io`/`Json` name their inner error `error` rather than `source`.

@@ -2,8 +2,19 @@ pub mod modules;
 
 pub use modules::{bags, config, encounters, markup, persistence, shell};
 
-use config::Tables;
 use persistence::{SessionFile, SessionStore};
+
+// The title, shown when the shell starts. Ends in a newline so a blank line
+// separates it from what was loaded.
+const SPLASH: &str = "\
+▗▄▄▄▖▗▄▄▄▖▗▄▄▖ ▗▄▄▖  ▗▄▄▖    ▗▄▄▄▖▄▄▄▄   ▄ ▄▄▄▄  ▗▞▀▚▖
+  █    █  ▐▌ ▐▌▐▌ ▐▌▐▌       ▐▌   █   █  ▄ █   █ ▐▛▀▀▘
+  █    █  ▐▛▀▚▖▐▛▀▘ ▐▌▝▜▌    ▐▛▀▀▘█   █  █ █   █ ▝▚▄▄▖
+  █    █  ▐▌ ▐▌▐▌   ▝▚▄▞▘    ▐▙▄▄▖    ▗▄▖█
+                                     ▐▌ ▐▌
+                                      ▝▀▜▌
+                                     ▐▙▄▞▘
+";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -43,32 +54,25 @@ fn main() {
     // Only when there is a session to have: a one-shot command should print
     // nothing but its answer.
     if args.is_empty() {
+        println!("{SPLASH}");
         println!(
-            "{} bags and {} tables from {}, session {name:?}",
+            "{} bags, {} tables, {} ratchets and {} players from {}, session {name:?}",
             loaded.bags.len(),
             loaded.tables.len(),
+            loaded.ratchets.len(),
+            loaded.players.len(),
             root.display()
         );
     }
 
-    let Tables {
-        bags,
-        tables,
-        hashes,
-    } = loaded;
-    shell::run(
-        bags.into_iter().collect(),
-        tables.into_iter().collect(),
-        original,
-        &args,
-        |bags, tables| {
-            // Reported but not fatal: the game in front of the user is still
-            // fine, and the next save may well succeed.
-            if let Err(error) = store.save(&name, &SessionFile::capture(bags, tables, &hashes)) {
-                eprintln!("cannot save the session: {error}");
-            }
-        },
-    );
+    shell::run(loaded, original, &args, |current| {
+        // Reported but not fatal: the game in front of the user is still
+        // fine, and the next save may well succeed.
+        let session = SessionFile::capture(current);
+        if let Err(error) = store.save(&name, &session) {
+            eprintln!("cannot save the session: {error}");
+        }
+    });
 }
 
 fn fail(error: impl std::fmt::Display) -> ! {

@@ -1,0 +1,7 @@
+# A mock player, showing how a crewmember gets their own copy of a ratchet.
+# The file name is how they're named at the prompt, as in `check bob/bends`,
+# so rename it to the player's name.
+
+# No Trinket: his Bends starts as ratchets/bends.toml has it, at 5, and never
+# drops below 5.
+[ratchets.bends]

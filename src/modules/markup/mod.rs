@@ -32,3 +32,5 @@ pub use node::Node;
 pub use parser::parse;
 pub use render::render;
 pub use render::render_nodes;
+
+pub(crate) use render::render_nodes_unrolled;

@@ -373,7 +373,7 @@ def memory_plane():
         (0.80, -0.70, "shuffle bag (Bag)", COLOURS["bag"], True),
         (0.88, -0.45, "unique bag or table", COLOURS["bag"], True),
         (0.80, -0.20, "pity timer", COLOURS["pity"], False),
-        (0.96, 0.05, "ratchet (the Bends)", COLOURS["ratchet"], False),
+        (0.96, 0.05, "ratchet (the Bends)", COLOURS["ratchet"], True),
         (0.80, 0.55, "pressure vessel (Stress + Panic)", COLOURS["grinder"], False),
         (0.92, 0.82, "Pólya urn", COLOURS["polya"], False),
     ]

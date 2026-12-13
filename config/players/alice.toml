@@ -1,0 +1,9 @@
+# A mock player, showing how a crewmember gets their own copy of a ratchet.
+# The file name is how they're named at the prompt, as in `check alice/bends`,
+# so rename it to the player's name.
+
+# She kept her Trinket from character creation, so her Bends starts at 0 and
+# can drop back to 0.
+[ratchets.bends]
+level = 0
+floor = 0

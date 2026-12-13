@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/LorenzoPrinsloo/ttrpg-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/LorenzoPrinsloo/ttrpg-engine/actions/workflows/ci.yml)
 
-A terminal table roller for running [Mothership](https://www.mothershiprpg.com/) as the Warden. You describe weighted **bags** and ranged **tables** in TOML files, then draw from them in an interactive shell or with one-shot commands. Entry text can include dice (`[1d10]`) and styling, and each game is saved as a named session, so the bag remembers what has already come out.
+A terminal table roller for running [Mothership](https://www.mothershiprpg.com/) as the Warden. You describe weighted **bags** and ranged **tables** in TOML files, then draw from them in an interactive shell or with one-shot commands. **Ratchets** track scores like The Bends that climb as the crew is exposed, with each **player** keeping their own copy. Entry text can include dice (`[1d10]`) and styling, and each game is saved as a named session, so the bag remembers what has already come out and each player's Bends stays where it was.
 
 Underneath it is a small study in *kinds of randomness*: dice that forget, bags that remember, and the mechanics that horror games build on top of them. [Kinds of random](#kinds-of-random) explains each, with charts.
 
@@ -12,6 +12,7 @@ Underneath it is a small study in *kinds of randomness*: dice that forget, bags 
 cargo run                                   # interactive shell
 cargo run -- draw encounters                # draw once and exit
 cargo run -- roll 2d6+3                     # roll a dice expression
+cargo run -- check alice/bends              # roll Alice's Bends check
 cargo run -- --session derelict draw art 3  # three draws, saved in the "derelict" session (see Sessions)
 ```
 
@@ -22,15 +23,24 @@ Bags
   encounters    10 left
 Tables
   rumours        5 rows
+Ratchets
+Players
+  alice/bends level 0
+  bob/bends   level 5, floor 5
 > draw encounters
 encounters: 5 Former CLOUDBANK Research Scientist(s)
+> push bob/bends 1d10
+bob/bends: 1d10 = 2, level 5 → 7
 ```
 
 | Command | What it does |
 |---|---|
-| `tables` | The bags and tables loaded, and how much is left in each |
+| `tables` | Everything loaded: how much is left in each bag and table, and each ratchet's level |
 | `draw table [n]` | Draw `n` items (default 1). Names can be abbreviated |
-| `refill [table]` | Put everything back, in one table or all of them |
+| `check ratchet` | Roll a ratchet's check against its level. `check */bends` checks every player's copy |
+| `push ratchet n` / `pull ratchet n` | Raise or lower a ratchet's level by a number or dice, such as `1d10`. `push */bends 1d10` moves every player's copy |
+| `effects ratchet` | What a ratchet has done: each row it has hit, or the steps in force |
+| `refill [table]` | Put everything back, in one table or all of them. A ratchet goes back to its floor, but only when named |
 | `reset [table]` | Go back to how the file has it, in one table or all of them |
 | `roll 2d6+3` | Roll a dice expression |
 | `render markup` | Preview a markup string |
@@ -68,6 +78,36 @@ range = "10"
 text = '''{bright cyan|**Something answers.**} Make a *Fear Save*.'''
 ```
 
+## Ratchets and players
+
+A **ratchet** is a score that climbs, and what that score leads to. Its file in `config/ratchets/` gives it either a **check**, a die rolled against the level that looks a hit up in rows, or **thresholds**, steps that switch on as the level passes them. Each row can be limited to a number of `uses`, so a lasting condition such as "Paranoid Android" doesn't apply twice.
+
+```toml
+# config/ratchets/bends.toml (shortened)
+level = 5
+floor = 5   # never drops below 5
+
+[payoff.check]
+die = "1d100-1"           # Mothership's d100, read 00-99
+trigger = "at-or-under"
+
+[[payoff.check.rows]]
+range = "00-09"
+text = '''**Increased Empathy.** Gain *1 Stress* every time you see/hear an android die.'''
+uses = 1
+```
+
+A **player** file in `config/players/` gives that person their own copy of the ratchets it names, starting wherever their character does:
+
+```toml
+# config/players/alice.toml
+[ratchets.bends]
+level = 0   # she kept her Trinket
+floor = 0
+```
+
+Each copy is then named `player/ratchet` at the prompt, as in `check alice/bends`. **[Ratchets guide](docs/ratchets.md)** covers both kinds of payoff, every command and how The Bends is set up. **[Players guide](docs/players.md)** covers player files, shared versus per-player ratchets, and how copies are saved.
+
 ## Markup
 
 Entry text can be styled, coloured and include dice. This is real output from the `render` command:
@@ -92,7 +132,7 @@ ttrpg-engine --session derelict draw encounters   # saved in derelict.json
 ttrpg-engine draw encounters                      # the "default" session
 ```
 
-The session saves after every draw, refill or reset, and atomically, so a crash never leaves half a file. If you edit a config file between sessions, that bag or table starts fresh from the file, with a note. A session file that can't be read stops the program rather than being overwritten. **[Sessions guide](docs/sessions.md)** covers where sessions are kept, the file format, `refill` versus `reset`, starting a bag part-drawn, and what happens when files change.
+The session saves after every command that changes something (a draw, a check that hits, a push or pull, a refill or a reset) and does so atomically, so a crash never leaves half a file. If you edit a config file between sessions, whatever it defines starts fresh from the file, with a note. A session file that can't be read stops the program rather than being overwritten. **[Sessions guide](docs/sessions.md)** covers where sessions are kept, the file format, `refill` versus `reset`, starting a bag part-drawn, and what happens when files change.
 
 ## Kinds of random
 
@@ -126,7 +166,7 @@ This engine has both. **Tables** roll fresh every time, like dice. **Bags** reme
 
 Horror games stack mechanics that remember in the other direction:
 
-- **A ratchet** (Mothership's The Bends, clocks, radiation tracks) accumulates exposure, and consequences switch on at fixed thresholds. There's no roll between you and the payoff: it's a question of *when*, never *if*.
+- **A ratchet** (Mothership's The Bends, clocks, radiation tracks) accumulates exposure, and consequences switch on at fixed thresholds. There's no roll between you and the payoff: it's a question of *when*, never *if*. (The engine's ratchets can also roll a check against the score, as *Gradient Descent*'s Bends does. That puts a spark back in, halfway to a vessel.)
 - **A pressure vessel** (Stress + Panic) accumulates stress too, but the payoff needs a spark: a panic check, where the roll fails if it's at or under your stress. Higher stress makes failure likelier *and* worse, and bad results add more stress, so failure feeds on itself.
 
 ![When the horror pays off: a ratchet versus pressure vessels](docs/images/ratchet-vs-vessel.svg)
@@ -147,7 +187,7 @@ Every mechanic above is an *urn*, a bag of tokens. The only difference between t
 
 ### Two axes
 
-So randomness isn't a single line from stateless to stateful. One axis is *how much* a mechanic remembers. The other is *which way* that memory pushes. Bags and pity timers spend memory to make the world fair. Vessels and Pólya urns spend it to make the world vindictive. Ratchets drop the dice entirely and keep only the memory.
+So randomness isn't a single line from stateless to stateful. One axis is *how much* a mechanic remembers. The other is *which way* that memory pushes. Bags and pity timers spend memory to make the world fair. Vessels and Pólya urns spend it to make the world vindictive. Threshold ratchets drop the dice entirely and keep only the memory.
 
 ![Mechanics placed by memory and feedback](docs/images/memory-plane.svg)
 

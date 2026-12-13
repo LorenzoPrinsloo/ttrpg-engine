@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
@@ -6,6 +7,9 @@ use crate::bags::{Bag, BagError};
 use crate::encounters::Encounter;
 use crate::modules::config::range::RowRange;
 use crate::modules::draw::Draw;
+use crate::modules::ratchets::{
+    Check, CheckRow, Payoff, Ratchet, RatchetError, Thresholds, Trigger, Uses,
+};
 use crate::modules::tables::{Table, TableError};
 // A bag, from `tables/bags/<name>.toml`. Ratios are fractions of the whole
 // bag and have to add up to 1.0.
@@ -122,6 +126,168 @@ impl From<Table<Encounter>> for RowsFile {
     }
 }
 
+// A ratchet, from `tables/ratchets/<name>.toml`. Everything it uses is
+// defined here and owned by it, so no two ratchets share state.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RatchetFile {
+    // Where it starts; left out, 0. Save files always write it.
+    #[serde(default)]
+    pub level: u32,
+    // The lowest the level goes; left out, 0.
+    #[serde(default)]
+    pub floor: u32,
+    #[serde(default)]
+    pub hits: BTreeMap<u32, u32>,
+    pub payoff: PayoffEntry,
+}
+
+impl TryFrom<RatchetFile> for Ratchet<Encounter> {
+    type Error = RatchetError;
+
+    fn try_from(file: RatchetFile) -> Result<Self, Self::Error> {
+        let RatchetFile {
+            level,
+            floor,
+            hits,
+            payoff,
+        } = file;
+        let ratchet = Self::try_new(level, floor, Payoff::try_from(payoff)?)?;
+
+        // A saved session brings its hits; a config file has none.
+        Ok(Self {
+            triggered_effects_count: hits,
+            ..ratchet
+        })
+    }
+}
+
+impl From<Ratchet<Encounter>> for RatchetFile {
+    fn from(ratchet: Ratchet<Encounter>) -> Self {
+        let Ratchet {
+            level,
+            floor,
+            payoff,
+            triggered_effects_count,
+        } = ratchet;
+
+        Self {
+            level,
+            floor,
+            hits: triggered_effects_count,
+            payoff: payoff.into(),
+        }
+    }
+}
+
+// A player as written in `players/<name>.toml`: the ratchets they carry, by
+// the name of each ratchet's own file. The one file whose saved form differs:
+// a session keeps each player's full copies, see `Player`.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlayerFile {
+    #[serde(default)]
+    pub ratchets: BTreeMap<String, RatchetStart>,
+}
+
+// Where a player's copy starts, if not where the ratchet's own file does:
+// `level = 0` and `floor = 0` for a crewmember who kept their Trinket.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RatchetStart {
+    pub level: Option<u32>,
+    pub floor: Option<u32>,
+}
+
+// Externally tagged, so the kind is the one key under `payoff`:
+// `[[payoff.thresholds]]` or `[payoff.check]`. Not flattened into the file
+// for a bare `[check]`: serde can't combine `flatten` with
+// `deny_unknown_fields`.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PayoffEntry {
+    Thresholds(Vec<ThresholdEntry>),
+    Check(CheckEntry),
+}
+
+impl TryFrom<PayoffEntry> for Payoff<Encounter> {
+    type Error = RatchetError;
+
+    fn try_from(entry: PayoffEntry) -> Result<Self, Self::Error> {
+        match entry {
+            PayoffEntry::Thresholds(entries) => {
+                let steps = entries
+                    .into_iter()
+                    .map(|ThresholdEntry { at, text }| (at, Encounter::markup(&text)))
+                    .collect();
+                Thresholds::try_new(steps).map(Self::Thresholds)
+            }
+            PayoffEntry::Check(CheckEntry { die, trigger, rows }) => {
+                let rows = Table::try_new(
+                    rows.into_iter()
+                        .map(|CheckRowEntry { range, text, uses }| {
+                            let row = CheckRow {
+                                effect: Encounter::markup(&text),
+                                uses: uses.into(),
+                            };
+                            (range.span(), (row, false))
+                        })
+                        .collect(),
+                    false,
+                )
+                .map_err(|source| RatchetError::Rows { source })?;
+                Check::try_new(die, trigger, rows).map(Self::Check)
+            }
+        }
+    }
+}
+
+// Thresholds and rows come out in order, so an unchanged ratchet saves the
+// same file every time.
+impl From<Payoff<Encounter>> for PayoffEntry {
+    fn from(payoff: Payoff<Encounter>) -> Self {
+        match payoff {
+            // A `BTreeMap` already iterates lowest level first.
+            Payoff::Thresholds(Thresholds { steps }) => Self::Thresholds(
+                steps
+                    .into_iter()
+                    .map(|(at, effect)| ThresholdEntry {
+                        at,
+                        text: effect.raw_text,
+                    })
+                    .collect(),
+            ),
+            // `die` is private to the ratchet module and is only the parsed
+            // form of `raw`, which is what gets written.
+            Payoff::Check(Check {
+                raw, trigger, rows, ..
+            }) => {
+                let items = {
+                    let mut items: Vec<_> = rows.items.into_iter().collect();
+                    items.sort_by_key(|(range, _)| *range.start());
+                    items
+                };
+                let rows = items
+                    .into_iter()
+                    .map(|(range, item)| {
+                        let CheckRow { effect, uses } = item.value;
+                        CheckRowEntry {
+                            range: range.into(),
+                            text: effect.raw_text,
+                            uses: uses.into(),
+                        }
+                    })
+                    .collect();
+                Self::Check(CheckEntry {
+                    die: raw,
+                    trigger,
+                    rows,
+                })
+            }
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemEntry {
@@ -142,6 +308,49 @@ pub struct RowEntry {
     // Save files write it; left out, the row is still in play.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThresholdEntry {
+    pub at: u32,
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckEntry {
+    pub die: String,
+    pub trigger: Trigger,
+    pub rows: Vec<CheckRowEntry>,
+}
+
+// A `RowEntry` without `used`: a check looks its rows up, it never draws
+// them. What a row has used up is the ratchet's record, not the row's.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckRowEntry {
+    pub range: RowRange,
+    pub text: String,
+    // How many hits apply the effect; left out, every hit does. `NonZeroU32`
+    // makes serde refuse `uses = 0`, a row that could never apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uses: Option<NonZeroU32>,
+}
+
+impl From<Option<NonZeroU32>> for Uses {
+    fn from(uses: Option<NonZeroU32>) -> Self {
+        uses.map_or(Self::Unlimited, Self::Limited)
+    }
+}
+
+impl From<Uses> for Option<NonZeroU32> {
+    fn from(uses: Uses) -> Self {
+        match uses {
+            Uses::Unlimited => None,
+            Uses::Limited(times) => Some(times),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -282,5 +491,82 @@ mod tests {
 
         assert_eq!(texts, ["a", "b", "c"]);
         assert_eq!(ranges, ["1-9", "10-19", "20"]);
+    }
+
+    #[test]
+    fn a_check_row_without_uses_applies_on_every_hit() {
+        let row: CheckRowEntry = parse("range = '1-5'\ntext = 'gain 5 stress'").unwrap();
+
+        assert_eq!(Uses::from(row.uses), Uses::Unlimited);
+    }
+
+    #[test]
+    fn a_check_row_with_zero_uses_is_refused() {
+        let error = parse::<CheckRowEntry>("range = '1-5'\ntext = 'gain Paranoid'\nuses = 0")
+            .err()
+            .unwrap()
+            .to_string();
+
+        assert!(error.contains("uses"), "{error}");
+    }
+
+    #[test]
+    fn check_rows_keep_their_uses_through_a_save() {
+        let entry: PayoffEntry = parse(
+            "[check]\n\
+             die = '1d10'\n\
+             trigger = 'at-or-under'\n\
+             [[check.rows]]\n\
+             range = '1-5'\n\
+             text = 'gain 5 stress'\n\
+             [[check.rows]]\n\
+             range = '6-10'\n\
+             text = 'gain Paranoid'\n\
+             uses = 1",
+        )
+        .unwrap();
+
+        let saved = PayoffEntry::from(Payoff::try_from(entry).unwrap());
+        let PayoffEntry::Check(CheckEntry { rows, .. }) = saved else {
+            panic!("a check came back as thresholds: {saved:?}");
+        };
+        let uses: Vec<Option<u32>> = rows
+            .iter()
+            .map(|row| row.uses.map(NonZeroU32::get))
+            .collect();
+
+        assert_eq!(uses, [None, Some(1)]);
+    }
+
+    const CHECK: &str = "[payoff.check]\n\
+         die = '1d10'\n\
+         trigger = 'at-or-under'\n\
+         [[payoff.check.rows]]\n\
+         range = '1-10'\n\
+         text = 'gain 5 stress'";
+
+    #[test]
+    fn a_ratchet_without_a_floor_bottoms_out_at_zero() {
+        let ratchet: Ratchet<Encounter> = parse(CHECK).unwrap();
+
+        assert_eq!(ratchet.floor, 0);
+    }
+
+    #[test]
+    fn a_ratchet_starting_below_its_floor_is_refused() {
+        let error = parse::<Ratchet<Encounter>>(&format!("level = 3\nfloor = 5\n{CHECK}"))
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("below the floor of 5"), "{error}");
+    }
+
+    #[test]
+    fn a_ratchet_keeps_its_floor_through_a_save() {
+        let ratchet: Ratchet<Encounter> = parse(&format!("level = 7\nfloor = 5\n{CHECK}")).unwrap();
+
+        let saved = RatchetFile::from(ratchet);
+
+        assert_eq!((saved.level, saved.floor), (7, 5));
     }
 }

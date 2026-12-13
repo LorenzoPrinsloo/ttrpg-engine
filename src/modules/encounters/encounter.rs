@@ -33,4 +33,11 @@ impl Encounter {
             Data::Markup(ref s) => markup::render_nodes(s),
         }
     }
+
+    // Styled like `resolve`, but with its dice written out instead of rolled.
+    pub(crate) fn unrolled(&self) -> String {
+        match &self.data {
+            Data::Markup(nodes) => markup::render_nodes_unrolled(nodes),
+        }
+    }
 }

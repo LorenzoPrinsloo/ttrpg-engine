@@ -4,6 +4,17 @@
 // ```text
 // tables/bags/artifacts.toml     -> a Bag called "artifacts"
 // tables/tables/rumours.toml     -> a Table called "rumours"
+// tables/ratchets/bends.toml     -> a Ratchet called "bends"
+// tables/players/alice.toml      -> a Player called "alice"
+// ```
+//
+// A player names the ratchets they carry, and gets their own copy of each.
+// A ratchet any player names is theirs alone, with no shared one beside it:
+//
+// ```toml
+// [ratchets.bends]
+// level = 0          # where this player's copy starts, if not as its file has it
+// floor = 0
 // ```
 //
 // A bag — ratios are fractions of the whole bag and have to add up to 1.0,
@@ -41,6 +52,6 @@ mod provider;
 mod range;
 
 pub use error::LoadError;
-pub(crate) use file::{BagFile, RowsFile};
+pub(crate) use file::{BagFile, PlayerFile, RatchetFile, RatchetStart, RowsFile};
 pub(crate) use loader::hash_key;
 pub use loader::{Tables, load};

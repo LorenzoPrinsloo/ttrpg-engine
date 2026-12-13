@@ -1,3 +1,5 @@
+use std::fmt::{self, Display};
+
 use crate::encounters::Dice;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
@@ -9,5 +11,13 @@ pub struct Die {
 impl Die {
     pub fn roll(&self) -> u32 {
         self.n.d(&self.sides)
+    }
+}
+
+// As it is written: `2d6`.
+impl Display for Die {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { n, sides } = self;
+        write!(f, "{n}d{sides}")
     }
 }

@@ -6,6 +6,8 @@ use crate::bags::Bag;
 use crate::encounters::Encounter;
 use crate::modules::config::Tables;
 use crate::modules::config::hash_key;
+use crate::modules::players::Player;
+use crate::modules::ratchets::Ratchet;
 use crate::modules::tables::Table;
 
 #[derive(Serialize, Deserialize)]
@@ -16,25 +18,37 @@ pub(crate) struct SessionFile {
     pub(crate) bags: BTreeMap<String, Bag<Encounter>>,
     #[serde(default)]
     pub(crate) tables: BTreeMap<String, Table<Encounter>>,
+    #[serde(default)]
+    pub(crate) ratchets: BTreeMap<String, Ratchet<Encounter>>,
+    #[serde(default)]
+    pub(crate) players: BTreeMap<String, Player>,
 }
 
 impl SessionFile {
     // The newest format this build reads. A file saying more came from a
     // newer build, and may hold fields this one would drop on the next save.
-    pub(crate) const VERSION: u32 = 1;
+    // 2 added ratchets and players: a build reading only 1 would drop them on
+    // its save.
+    pub(crate) const VERSION: u32 = 2;
 
-    // What gets written to disk: every bag and table as it stands, with the
-    // fingerprints of the files they were loaded from.
-    pub(crate) fn capture(
-        bags: &[(String, Bag<Encounter>)],
-        tables: &[(String, Table<Encounter>)],
-        hashes: &BTreeMap<String, String>,
-    ) -> Self {
+    // What gets written to disk: everything in the given `current` as it
+    // stands, with the fingerprints of the files it was loaded from.
+    pub(crate) fn capture(current: &Tables) -> Self {
+        let Tables {
+            bags,
+            tables,
+            ratchets,
+            players,
+            hashes,
+        } = current;
+
         Self {
             version: Self::VERSION,
             config_hashes: hashes.clone(),
-            bags: bags.iter().cloned().collect(),
-            tables: tables.iter().cloned().collect(),
+            bags: bags.clone(),
+            tables: tables.clone(),
+            ratchets: ratchets.clone(),
+            players: players.clone(),
         }
     }
 
@@ -51,6 +65,8 @@ impl SessionFile {
             config_hashes,
             bags,
             tables,
+            ratchets,
+            players,
         } = self;
 
         let bag_notes =
@@ -63,7 +79,18 @@ impl SessionFile {
             &fresh.hashes,
         );
 
-        [bag_notes, table_notes].concat()
+        let ratchet_notes = restore_section(
+            "ratchets",
+            ratchets,
+            &mut fresh.ratchets,
+            &config_hashes,
+            &fresh.hashes,
+        );
+
+        let player_notes =
+            restore_players(players, &mut fresh.players, &config_hashes, &fresh.hashes);
+
+        [bag_notes, table_notes, ratchet_notes, player_notes].concat()
     }
 }
 
@@ -80,19 +107,86 @@ fn restore_section<S>(
         let key = hash_key(section, &name);
 
         let Some(slot) = fresh.get_mut(&name) else {
-            notes.push(format!("{key} is gone, the saved {name} is dropped"));
+            // Only a ratchet can move to the players: its file is still
+            // there, but there is no shared one any more.
+            let note = if section == "ratchets" && fresh_hashes.contains_key(&key) {
+                format!("{key} is now kept per player, the saved shared {name} is dropped")
+            } else {
+                format!("{key} is gone, the saved {name} is dropped")
+            };
+            notes.push(note);
             continue;
         };
 
-        match (saved_hashes.get(&key), fresh_hashes.get(&key)) {
-            (Some(saved), Some(fresh)) if saved == fresh => *slot = state,
-            _ => notes.push(format!(
+        if unchanged(&key, saved_hashes, fresh_hashes) {
+            *slot = state;
+        } else {
+            notes.push(format!(
                 "{key} changed since the last save, {name} starts full"
-            )),
+            ));
         }
     }
 
     notes
+}
+
+// `restore_section` for the players: a player's copy of a ratchet comes back
+// only if both the player's file and the ratchet's own file are unchanged.
+fn restore_players(
+    saved: BTreeMap<String, Player>,
+    fresh: &mut BTreeMap<String, Player>,
+    saved_hashes: &BTreeMap<String, String>,
+    fresh_hashes: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+
+    for (player, Player { ratchets }) in saved {
+        let player_key = hash_key("players", &player);
+
+        let Some(slot) = fresh.get_mut(&player) else {
+            notes.push(format!(
+                "{player_key} is gone, the saved {player} is dropped"
+            ));
+            continue;
+        };
+
+        for (name, state) in ratchets {
+            let Some(copy) = slot.ratchets.get_mut(&name) else {
+                notes.push(format!(
+                    "{player_key} no longer names {name}, the saved {player}/{name} is dropped"
+                ));
+                continue;
+            };
+            let ratchet_key = hash_key("ratchets", &name);
+            let changed: Vec<&str> = [player_key.as_str(), ratchet_key.as_str()]
+                .into_iter()
+                .filter(|key| !unchanged(key, saved_hashes, fresh_hashes))
+                .collect();
+
+            if changed.is_empty() {
+                *copy = state;
+            } else {
+                notes.push(format!(
+                    "{} changed since the last save, {player}/{name} starts as its files have it",
+                    changed.join(" and ")
+                ));
+            }
+        }
+    }
+
+    notes
+}
+
+// Whether the file under `key` is byte for byte what it was at the save.
+fn unchanged(
+    key: &str,
+    saved_hashes: &BTreeMap<String, String>,
+    fresh_hashes: &BTreeMap<String, String>,
+) -> bool {
+    matches!(
+        (saved_hashes.get(key), fresh_hashes.get(key)),
+        (Some(saved), Some(fresh)) if saved == fresh
+    )
 }
 
 #[cfg(test)]
@@ -130,6 +224,8 @@ mod tests {
             ]),
             bags: BTreeMap::from([("artifacts".to_string(), bag)]),
             tables: BTreeMap::from([("rumours".to_string(), table)]),
+            ratchets: BTreeMap::new(),
+            players: BTreeMap::new(),
         }
     }
 
@@ -221,6 +317,32 @@ mod tests {
         assert_eq!(table.draw(), None);
     }
 
+    #[test]
+    fn a_ratchets_level_and_hits_survive_a_save() {
+        let ratchet: Ratchet<Encounter> = serde_json::from_str(
+            r#"{
+                "level": 4,
+                "hits": { "1": 3 },
+                "payoff": { "check": {
+                    "die": "1d10",
+                    "trigger": "at-or-under",
+                    "rows": [{ "range": "1-10", "text": "gain Paranoid", "uses": 1 }]
+                } }
+            }"#,
+        )
+        .unwrap();
+        let session = SessionFile {
+            ratchets: BTreeMap::from([("bends".to_string(), ratchet)]),
+            ..session()
+        };
+
+        let back = round_trip(&session);
+        let ratchet = &back.ratchets["bends"];
+
+        assert_eq!(ratchet.level, 4);
+        assert_eq!(ratchet.triggered_effects_count, BTreeMap::from([(1, 3)]));
+    }
+
     // -- Restoring over a fresh config ----------------------------------------
 
     // What a start loads: the session's bag and table as the files say, full,
@@ -230,6 +352,8 @@ mod tests {
         Tables {
             bags: saved.bags.clone(),
             tables: saved.tables.clone(),
+            ratchets: BTreeMap::new(),
+            players: BTreeMap::new(),
             hashes: BTreeMap::from([
                 ("bags/artifacts.toml".to_string(), hash.to_string()),
                 ("tables/rumours.toml".to_string(), hash.to_string()),
@@ -242,9 +366,7 @@ mod tests {
         let mut tables = fresh(hash);
         tables.bags.get_mut("artifacts").unwrap().draw().unwrap();
 
-        let bags: Vec<_> = tables.bags.into_iter().collect();
-        let rows: Vec<_> = tables.tables.into_iter().collect();
-        round_trip(&SessionFile::capture(&bags, &rows, &tables.hashes))
+        round_trip(&SessionFile::capture(&tables))
     }
 
     #[test]
@@ -298,5 +420,108 @@ mod tests {
 
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(tables.bags["artifacts"].remaining(), 4);
+    }
+
+    // -- Restoring players ----------------------------------------------------
+
+    // A config where alice has her own copy of the bends, at level 0, with
+    // the given fingerprints for her file and the bends' own file.
+    fn crewed(player_hash: &str, ratchet_hash: &str) -> Tables {
+        let bends: Ratchet<Encounter> = serde_json::from_str(
+            r#"{ "payoff": { "check": {
+                "die": "1d10",
+                "trigger": "at-or-under",
+                "rows": [{ "range": "1-10", "text": "gain Paranoid" }]
+            } } }"#,
+        )
+        .unwrap();
+        let alice = Player {
+            ratchets: BTreeMap::from([("bends".to_string(), bends)]),
+        };
+
+        Tables {
+            players: BTreeMap::from([("alice".to_string(), alice)]),
+            hashes: BTreeMap::from([
+                ("players/alice.toml".to_string(), player_hash.to_string()),
+                ("ratchets/bends.toml".to_string(), ratchet_hash.to_string()),
+            ]),
+            ..Tables::default()
+        }
+    }
+
+    // Alice's bends at level 7, saved when both files were "same".
+    fn pushed() -> SessionFile {
+        let mut tables = crewed("same", "same");
+        let alice = tables.players.get_mut("alice").unwrap();
+        alice.ratchets.get_mut("bends").unwrap().level = 7;
+
+        round_trip(&SessionFile::capture(&tables))
+    }
+
+    #[test]
+    fn a_players_copy_comes_back_when_both_its_files_are_unchanged() {
+        let mut tables = crewed("same", "same");
+
+        let notes = pushed().restore(&mut tables);
+
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(tables.players["alice"].ratchets["bends"].level, 7);
+    }
+
+    #[test]
+    fn a_players_copy_starts_from_its_files_when_either_has_changed() {
+        for (player_hash, ratchet_hash, changed) in [
+            ("edited", "same", "players/alice.toml"),
+            ("same", "edited", "ratchets/bends.toml"),
+        ] {
+            let mut tables = crewed(player_hash, ratchet_hash);
+
+            let notes = pushed().restore(&mut tables);
+
+            assert_eq!(tables.players["alice"].ratchets["bends"].level, 0);
+            assert!(
+                notes
+                    .iter()
+                    .any(|note| note.contains(&format!("{changed} changed"))),
+                "{notes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shared_ratchet_the_players_took_over_is_dropped_with_a_note() {
+        let saved = {
+            let mut shared = crewed("same", "same");
+            let alice = shared.players.remove("alice").unwrap();
+            shared.ratchets = alice.ratchets;
+            round_trip(&SessionFile::capture(&shared))
+        };
+        let mut tables = crewed("same", "same");
+
+        let notes = saved.restore(&mut tables);
+
+        assert!(tables.ratchets.is_empty());
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("ratchets/bends.toml is now kept per player")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn a_player_whose_file_is_gone_is_dropped_with_a_note() {
+        let mut tables = crewed("same", "same");
+        tables.players.clear();
+
+        let notes = pushed().restore(&mut tables);
+
+        assert!(tables.players.is_empty());
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("players/alice.toml is gone")),
+            "{notes:?}"
+        );
     }
 }

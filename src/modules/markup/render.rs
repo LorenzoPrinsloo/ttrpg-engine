@@ -8,8 +8,24 @@ pub fn render(input: &str) -> String {
 
 pub fn render_nodes(nodes: &[Node]) -> String {
     let mut out = String::new();
-    write_nodes(nodes, Style::default(), &mut out);
+    write_nodes(nodes, Style::default(), DiceSpans::Rolled, &mut out);
     out
+}
+
+// Like `render_nodes`, but each `[...]` is written out rather than rolled:
+// for text shown as a record of what came up, where a fresh roll would print
+// a number the table never saw.
+pub(crate) fn render_nodes_unrolled(nodes: &[Node]) -> String {
+    let mut out = String::new();
+    write_nodes(nodes, Style::default(), DiceSpans::Written, &mut out);
+    out
+}
+
+// What a `[...]` span renders as.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum DiceSpans {
+    Rolled,
+    Written,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -39,17 +55,24 @@ impl Style {
     }
 }
 
-fn write_nodes(nodes: &[Node], style: Style, out: &mut String) {
+fn write_nodes(nodes: &[Node], style: Style, dice: DiceSpans, out: &mut String) {
     for node in nodes {
         match node {
             Node::Text(text) => out.push_str(&style.apply(text).to_string()),
-            Node::Dice(expr) => out.push_str(&style.apply(&expr.eval().to_string()).to_string()),
+            Node::Dice(expr) => {
+                let text = match dice {
+                    DiceSpans::Rolled => expr.eval().to_string(),
+                    DiceSpans::Written => expr.to_string(),
+                };
+                out.push_str(&style.apply(&text).to_string());
+            }
             Node::Bold(children) => write_nodes(
                 children,
                 Style {
                     bold: true,
                     ..style
                 },
+                dice,
                 out,
             ),
             Node::Italic(children) => write_nodes(
@@ -58,6 +81,7 @@ fn write_nodes(nodes: &[Node], style: Style, out: &mut String) {
                     italic: true,
                     ..style
                 },
+                dice,
                 out,
             ),
             Node::Underline(children) => write_nodes(
@@ -66,6 +90,7 @@ fn write_nodes(nodes: &[Node], style: Style, out: &mut String) {
                     underline: true,
                     ..style
                 },
+                dice,
                 out,
             ),
             Node::Color { color, children } => write_nodes(
@@ -74,6 +99,7 @@ fn write_nodes(nodes: &[Node], style: Style, out: &mut String) {
                     color: Some(*color),
                     ..style
                 },
+                dice,
                 out,
             ),
         }
@@ -89,6 +115,18 @@ mod tests {
     fn render_colored(input: &str) -> String {
         colored::control::set_override(true);
         render(input)
+    }
+
+    #[test]
+    fn dice_can_be_written_out_instead_of_rolled() {
+        colored::control::set_override(true);
+
+        let rendered = render_nodes_unrolled(&parse("gain *[1d10] Bends*"));
+
+        assert_eq!(
+            rendered,
+            format!("gain {}{}", "1d10".italic(), " Bends".italic())
+        );
     }
 
     #[test]

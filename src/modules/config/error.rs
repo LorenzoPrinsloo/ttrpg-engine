@@ -1,6 +1,8 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::modules::players::PlayerError;
+
 // A table that could not be loaded. Every message names a path, because the
 // point of it is to be able to open the file and fix it.
 #[derive(Debug)]
@@ -19,6 +21,14 @@ pub enum LoadError {
         source: std::io::Error,
     },
     Config(figment::Error),
+    Player {
+        path: PathBuf,
+        source: PlayerError,
+    },
+    // Files in different sections with one name.
+    Duplicate {
+        paths: Vec<PathBuf>,
+    },
 }
 
 impl fmt::Display for LoadError {
@@ -35,7 +45,11 @@ impl fmt::Display for LoadError {
                 )
             }
             Self::NoTables { root } => {
-                write!(f, "{}: no table files in bags/ or tables/", root.display())
+                write!(
+                    f,
+                    "{}: no table files in bags/, tables/ or ratchets/",
+                    root.display()
+                )
             }
             Self::Name { path } => write!(
                 f,
@@ -45,6 +59,18 @@ impl fmt::Display for LoadError {
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
             // figment's message already names the key and the file.
             Self::Config(error) => write!(f, "{error}"),
+            Self::Player { path, source } => write!(f, "{}: {source}", path.display()),
+            Self::Duplicate { paths } => {
+                let listed: Vec<String> = paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect();
+                write!(
+                    f,
+                    "{}: one name for more than one file, which the prompt can't tell apart, rename all but one",
+                    listed.join(", ")
+                )
+            }
         }
     }
 }

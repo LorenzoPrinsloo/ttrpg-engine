@@ -1,6 +1,6 @@
 # Sessions
 
-A session is one game's saved state: what's left in every bag, and which rows of each unique table have come up. Sessions mean a bag that has given out three encounters still has seven left next week, and a unique artifact found in one game stays found.
+A session is one game's saved state: what's left in every bag, which rows of each unique table have come up, and where every [ratchet](ratchets.md) stands, including each [player's](players.md) own copies. Sessions mean a bag that has given out three encounters still has seven left next week, a unique artifact found in one game stays found, and Alice's Bends is still at 23 when she comes back to THE DEEP.
 
 ## Picking a session
 
@@ -18,7 +18,7 @@ ttrpg-engine draw art                    # no flag: the session called "default"
 
 ## When it saves
 
-After every command that changes a bag or table (`draw`, `refill` and `reset`), the session is saved straight away. Quitting any way at all, even closing the terminal, loses nothing. Commands that only look (`tables`, `roll`, `render`, `help`) don't save.
+After every command that changes something (`draw`, `push`, `pull`, `refill`, `reset`, and a `check` that hits), the session is saved straight away. Quitting any way at all, even closing the terminal, loses nothing. Commands that only look (`tables`, `effects`, `roll`, `render`, `help`) don't save, and neither does a `check` that rolls safe.
 
 ```text
 $ ttrpg-engine --session derelict draw encounters 3
@@ -37,12 +37,12 @@ A save writes to a temporary file in the same directory, flushes it to disk, the
 
 ## Putting things back
 
-| Command | Bags | Tables |
-|---|---|---|
-| `refill [name]` | Back to full: every marble, in the file's ratios | Every row back in play, if the table is unique. Otherwise there's nothing to put back |
-| `reset [name]` | Exactly as the file has it, including any `remaining` counts the file sets | Exactly as the file has it, including rows the file marks `used` |
+| Command | Bags | Tables | Ratchets |
+|---|---|---|---|
+| `refill [name]` | Back to full: every marble, in the file's ratios | Every row back in play, if the table is unique. Otherwise there's nothing to put back | Back to its floor, with no hits recorded |
+| `reset [name]` | Exactly as the file has it, including any `remaining` counts the file sets | Exactly as the file has it, including rows the file marks `used` | Exactly as its files have it: the ratchet's own, and the player's for a player's copy |
 
-Without a name, both commands apply to everything.
+Without a name, `reset` applies to everything, ratchets and players included. A bare `refill` puts back every bag and table, but leaves ratchets where the game has put them: The Bends doesn't heal because a bag was refilled.
 
 ```text
 $ ttrpg-engine --session derelict refill encounters
@@ -88,10 +88,12 @@ A session file has the same shape as the TOML files, as JSON, plus a fingerprint
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "config_hashes": {
     "bags/artifacts.toml": "c6c5ae1bcad5b1bb",
     "bags/encounters.toml": "c06146d1aa9ca249",
+    "players/alice.toml": "5c0277d739bd0253",
+    "ratchets/bends.toml": "b8cd27997cdde0a2",
     "tables/rumours.toml": "26777e5e94da3bc5"
   },
   "bags": {
@@ -116,22 +118,56 @@ A session file has the same shape as the TOML files, as JSON, plus a fingerprint
 
 (Shortened: a real file lists every item and row.)
 
+A ratchet is saved with its level and the hits its check has recorded. Hits are keyed by the first number of the row's range, so `"0": 2` means the `00-09` row has come up twice. Shared ratchets go under `ratchets`, and each player's copies under `players`:
+
+```json
+{
+  "ratchets": {},
+  "players": {
+    "alice": {
+      "ratchets": {
+        "bends": {
+          "level": 23,
+          "floor": 0,
+          "hits": { "0": 2, "40": 1 },
+          "payoff": {
+            "check": {
+              "die": "1d100-1",
+              "trigger": "at-or-under",
+              "rows": [
+                { "range": "0-9", "text": "**Increased Empathy.** Gain *1 Stress* every time you see/hear an android die.", "uses": 1 }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Players are the one exception to "the same shape as the TOML files". A player file only names its ratchets and where they start, while the session keeps each whole copy.
+
 ## Editing config files between sessions
 
 When a session loads, every bag and table is checked against the file it came from, using a fingerprint of the file's exact bytes (64-bit FNV-1a). The fingerprint is a stable hash, so a Rust upgrade can't make every save look out of date.
 
-| If the file… | the bag or table… |
+| If the file… | the bag, table or ratchet… |
 |---|---|
 | hasn't changed | carries on from the session |
 | was edited (even a comment) | starts as the file now has it, with a note |
 | was deleted | is dropped from the session, with a note |
 | is new | starts as the file has it |
 
+A player's copy of a ratchet depends on two files, the player's and the ratchet's, and carries on only if neither has changed. Adding the first player file that names a ratchet turns that ratchet from shared to per-player, so the shared copy in an older save is dropped.
+
 A saved bag can't safely be laid over an edited file, because the file may have new entries or different ratios. So an edited bag starts full and tells you:
 
 ```text
 bags/encounters.toml changed since the last save, encounters starts full
 tables/rumours.toml is gone, the saved rumours is dropped
+players/alice.toml changed since the last save, alice/bends starts as its files have it
+ratchets/bends.toml is now kept per player, the saved shared bends is dropped
 ```
 
 Notes go to stderr, so a one-shot command's stdout is only its answer.
@@ -142,7 +178,7 @@ If a session file exists but can't be read, the program stops instead of startin
 
 ```text
 /path/to/sessions/broken.json: EOF while parsing an object at line 2 column 0
-/path/to/sessions/future.json: saved by a newer version (format 2, this one reads up to 1)
+/path/to/sessions/future.json: saved by a newer version (format 3, this one reads up to 2)
 ```
 
 The version check matters: a file from a newer build might hold fields this build doesn't know about, and saving over it would quietly erase them. Fix or move the file, or use a different session name.

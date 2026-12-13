@@ -42,7 +42,7 @@ Names are case-insensitive. Styles and colours combine in either order: `{bright
 
 ![Dice expressions inside entries](images/markup-dice.svg)
 
-Square brackets hold a dice expression: dice (`1d10`, `2d6`) and whole numbers, added or subtracted (`1d20-1d4+2`). It's rolled every time the entry is drawn, so the same entry reads differently each time. The result takes on the style around it: `{red|[1d5] Stress}` rolls a red number.
+Square brackets hold a dice expression: dice (`1d10`, `2d6`) and whole numbers, added or subtracted (`1d20-1d4+2`). It's rolled every time the entry is drawn, so the same entry reads differently each time. The result takes on the style around it: `{red|[1d5] Stress}` rolls a red number. The one exception is a ratchet's `effects` list, which shows what has already happened and so writes the expression out (`1d10`) instead of rolling it again.
 
 An expression can have at most 1,000 dice of at most 1,000,000 sides each, so a typo can't hang the game. A total can go below zero when a term is subtracted.
 

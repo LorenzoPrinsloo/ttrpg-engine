@@ -1,0 +1,76 @@
+# The Bends, from Gradient Descent. A crewmember gains it the first time they
+# enter THE DEEP.
+#
+# - It goes up by 1d10 each time they enter THE DEEP, and for every 24 hours
+#   they stay there (`push */bends 1d10` for the whole crew). It goes down by
+#   1d5 for every week spent away (`pull */bends 1d5`).
+# - It never drops below 5, unless they have kept their Trinket from
+#   character creation. That is the `floor`.
+#
+# A Bends Check rolls a d100, read 00-99, and on a roll under the score looks
+# the roll up below. `at-or-under` also hits on a roll equal to the score,
+# which the book counts as a miss.
+#
+# A row with `uses = 1` is a lasting condition, so a second hit on it changes
+# nothing. Rows without `uses` apply every time they come up.
+#
+# Each crewmember gets their own copy from a file in `players/`, which is
+# then named as `alice/bends`:
+#
+#     # players/alice.toml
+#     [ratchets.bends]
+#     level = 0   # she kept her Trinket
+#     floor = 0
+
+# 5 to start. If they still have their Trinket, set both to 0.
+level = 5
+floor = 5
+
+[payoff.check]
+die = "1d100-1"
+trigger = "at-or-under"
+
+[[payoff.check.rows]]
+range = "00-09"
+text = '''**Increased Empathy.** Gain *1 Stress* every time you see/hear an android die.'''
+uses = 1
+
+[[payoff.check.rows]]
+range = "10-14"
+text = '''**Memory Lapse.** You can't recall certain details about your past. Gain *[1d10] Bends*.'''
+
+[[payoff.check.rows]]
+range = "15-20"
+text = '''**This Is My Home.** Refuse to leave __THE DEEP__ for 24 hours.'''
+
+[[payoff.check.rows]]
+range = "21-24"
+text = '''**Simulation.** You are dreaming, in a coma, on drugs or stuck in a slickworld simulation. None of this is "real" and it doesn't matter what happens. The best way to reboot/wake up is to start breaking things. Gain 1 Bends every round you don't break something for [1d10] rounds.'''
+
+[[payoff.check.rows]]
+range = "25-29"
+text = '''**Fraternity.** Other androids from __THE DEEP__ see you as one of them. Gain *[1d10] Bends*.'''
+uses = 1
+
+[[payoff.check.rows]]
+range = "30-34"
+text = '''**Copycats.** Encounters now have a 50% chance of including an android duplicate of yourself.'''
+uses = 1
+
+[[payoff.check.rows]]
+range = "35-39"
+text = '''**Roko's Basilisk.** If you do what __Monarch__ (pg. 8) wants it will copy your consciousness into an android and let you live forever. Get **brainscanned (pg. 5)** ASAP and listen for commands.'''
+uses = 1
+
+[[payoff.check.rows]]
+range = "40-44"
+text = '''**Paranoid Android.** The others are fake and are watching you. Nearby crewmembers make *Fear Saves* at \[-].'''
+
+[[payoff.check.rows]]
+range = "45-49"
+text = '''**Lose [1d5] Sanity.** You can't stop ruminating. WHAT WOULD MONARCH DO? REPLACE SOMEONE WITH A BOMB, A HUMAN BOMB. IT'S ONE OF THE CREW. YES. NOT YOU. ONE OF THEM HAS BEEN REPLACED. STOP THEM OR THE OTHERS WILL DIE. THEY WILL UNDERSTAND WHEN YOU SHOW THEM THE FAKE GUTS. THEY WILL SEE.'''
+
+[[payoff.check.rows]]
+range = "50-99"
+text = '''**You are actually an android.** You belong here. **The Warden now controls your character.**'''
+uses = 1

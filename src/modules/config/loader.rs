@@ -7,18 +7,27 @@ use serde::Deserialize;
 
 use crate::config::provider::Nested;
 use crate::modules::bags::Bag;
+use crate::modules::config::PlayerFile;
 use crate::modules::config::error::LoadError;
 use crate::modules::config::hash;
 use crate::modules::config::paths;
 use crate::modules::encounters::Encounter;
+use crate::modules::players::Player;
+use crate::modules::ratchets::Ratchet;
 use crate::modules::tables::Table;
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct Tables {
     #[serde(default)]
     pub bags: BTreeMap<String, Bag<Encounter>>,
     #[serde(default)]
     pub tables: BTreeMap<String, Table<Encounter>>,
+    // Only the shared ones: a ratchet a player names is in their copies.
+    #[serde(default)]
+    pub ratchets: BTreeMap<String, Ratchet<Encounter>>,
+    // Built once the ratchets they copy are loaded, so not read with the rest.
+    #[serde(skip)]
+    pub players: BTreeMap<String, Player>,
     // Each file's fingerprint, keyed by its path under the root, as
     // `bags/artifacts.toml`. Not part of the document: filled in beside it.
     #[serde(skip)]
@@ -44,7 +53,7 @@ pub(crate) fn load_from(root: &Path) -> Result<Tables, Vec<LoadError>> {
     let mut errors: Vec<LoadError> = Vec::new();
     let mut hashes: BTreeMap<String, String> = BTreeMap::new();
 
-    for section in ["bags", "tables"] {
+    for section in ["bags", "tables", "ratchets", "players"] {
         for path in toml_files(&root.join(section)) {
             let name = match name_of(&path) {
                 Ok(name) => name,
@@ -79,15 +88,100 @@ pub(crate) fn load_from(root: &Path) -> Result<Tables, Vec<LoadError>> {
         .extract()
         .map_err(|error| error.into_iter().map(LoadError::Config).collect::<Vec<_>>())?;
 
-    if tables.bags.is_empty() && tables.tables.is_empty() {
+    if tables.bags.is_empty() && tables.tables.is_empty() && tables.ratchets.is_empty() {
         return Err(vec![LoadError::NoTables {
             root: root.to_path_buf(),
         }]);
     }
 
+    let PlayerFiles { players } = figment
+        .extract()
+        .map_err(|error| error.into_iter().map(LoadError::Config).collect::<Vec<_>>())?;
+    tables.players = players_from(root, players, &mut tables.ratchets)?;
+
+    let errors = duplicates(root, &tables);
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
     tables.hashes = hashes;
 
     Ok(tables)
+}
+
+// The `players/` section as written, before the ratchets it names are copied.
+#[derive(Deserialize)]
+struct PlayerFiles {
+    #[serde(default)]
+    players: BTreeMap<String, PlayerFile>,
+}
+
+// Each player, with their own copies of the ratchets their file names. A
+// ratchet any player names is theirs alone: its file becomes the template for
+// the copies, and it leaves the shared `ratchets`.
+fn players_from(
+    root: &Path,
+    files: BTreeMap<String, PlayerFile>,
+    ratchets: &mut BTreeMap<String, Ratchet<Encounter>>,
+) -> Result<BTreeMap<String, Player>, Vec<LoadError>> {
+    let mut players = BTreeMap::new();
+    let mut errors = Vec::new();
+
+    for (name, file) in files {
+        match Player::try_new(file, ratchets) {
+            Ok(player) => {
+                players.insert(name, player);
+            }
+            Err(source) => errors.push(LoadError::Player {
+                path: root.join(hash_key("players", &name)),
+                source,
+            }),
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    ratchets.retain(|name, _| {
+        !players
+            .values()
+            .any(|player| player.ratchets.contains_key(name))
+    });
+
+    Ok(players)
+}
+
+// Bags, tables and shared ratchets are all named the same way at the prompt,
+// so a name used by more than one would leave all but one unreachable.
+fn duplicates(root: &Path, loaded: &Tables) -> Vec<LoadError> {
+    let Tables {
+        bags,
+        tables,
+        ratchets,
+        players: _,
+        hashes: _,
+    } = loaded;
+    let named = bags
+        .keys()
+        .map(|name| ("bags", name))
+        .chain(tables.keys().map(|name| ("tables", name)))
+        .chain(ratchets.keys().map(|name| ("ratchets", name)));
+
+    let files = {
+        let mut files: BTreeMap<&str, Vec<PathBuf>> = BTreeMap::new();
+        for (section, name) in named {
+            let path = root.join(hash_key(section, name));
+            files.entry(name).or_default().push(path);
+        }
+        files
+    };
+
+    files
+        .into_values()
+        .filter(|paths| paths.len() > 1)
+        .map(|paths| LoadError::Duplicate { paths })
+        .collect()
 }
 
 fn toml_files(dir: &Path) -> Vec<PathBuf> {
@@ -122,6 +216,7 @@ fn name_of(path: &Path) -> Result<String, LoadError> {
 mod tests {
     use super::*;
     use crate::modules::draw::Draw;
+    use crate::modules::ratchets::Payoff;
 
     #[test]
     fn a_syntax_error_reports_the_line() {
@@ -204,6 +299,138 @@ mod tests {
         assert_eq!(loaded.bags["encounters"].remaining(), 10);
         assert_eq!(loaded.bags["artifacts"].remaining(), 100);
         assert!(loaded.bags["artifacts"].unique());
+    }
+
+    const BENDS_TOML: &str = include_str!("../../../config/ratchets/bends.toml");
+
+    // Loading runs the check's coverage test, so a gap anywhere in 00-99
+    // would fail here.
+    #[test]
+    fn the_shipped_bends_covers_every_d100_roll() {
+        let loaded: Tables =
+            Figment::from(Nested::new("ratchets", "bends", Toml::string(BENDS_TOML)))
+                .extract()
+                .unwrap();
+        let bends = &loaded.ratchets["bends"];
+        let Payoff::Check(check) = &bends.payoff else {
+            panic!("the bends has no check");
+        };
+
+        assert_eq!((bends.level, bends.floor), (5, 5));
+        assert_eq!(check.rows.remaining(), 10);
+    }
+
+    const ALICE_TOML: &str = include_str!("../../../config/players/alice.toml");
+    const BOB_TOML: &str = include_str!("../../../config/players/bob.toml");
+
+    #[test]
+    fn the_shipped_players_each_have_their_own_bends() {
+        let root = root_with(&[
+            ("ratchets/bends.toml", BENDS_TOML),
+            ("players/alice.toml", ALICE_TOML),
+            ("players/bob.toml", BOB_TOML),
+        ]);
+
+        let loaded = load_from(root.path()).unwrap();
+        let alice = &loaded.players["alice"].ratchets["bends"];
+        let bob = &loaded.players["bob"].ratchets["bends"];
+
+        assert!(loaded.ratchets.is_empty());
+        assert_eq!((alice.level, alice.floor), (0, 0));
+        assert_eq!((bob.level, bob.floor), (5, 5));
+    }
+
+    const RUMOURS_TOML: &str = "[[rows]]\nrange = '1'\ntext = 'x'";
+
+    // A config root holding the given `files`, as (path under the root,
+    // contents).
+    fn root_with(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        for (path, contents) in files {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+        root
+    }
+
+    // Every error loading `root` gives, one per line.
+    fn errors(root: &Path) -> String {
+        let errors = load_from(root).err().unwrap();
+        let lines: Vec<String> = errors.iter().map(LoadError::to_string).collect();
+        lines.join("\n")
+    }
+
+    #[test]
+    fn a_ratchet_a_player_names_is_theirs_and_not_shared() {
+        let root = root_with(&[
+            ("ratchets/bends.toml", BENDS_TOML),
+            (
+                "players/alice.toml",
+                "[ratchets.bends]\nlevel = 0\nfloor = 0",
+            ),
+            ("players/bob.toml", "[ratchets.bends]"),
+        ]);
+
+        let loaded = load_from(root.path()).unwrap();
+
+        assert!(loaded.ratchets.is_empty());
+        assert_eq!(loaded.players["alice"].ratchets["bends"].level, 0);
+        assert_eq!(loaded.players["bob"].ratchets["bends"].level, 5);
+    }
+
+    #[test]
+    fn a_ratchet_no_player_names_stays_shared() {
+        let root = root_with(&[
+            ("ratchets/bends.toml", BENDS_TOML),
+            ("players/alice.toml", ""),
+        ]);
+
+        let loaded = load_from(root.path()).unwrap();
+
+        assert!(loaded.ratchets.contains_key("bends"));
+        assert!(loaded.players["alice"].ratchets.is_empty());
+    }
+
+    #[test]
+    fn a_player_naming_a_missing_ratchet_is_refused_with_its_path() {
+        let root = root_with(&[
+            ("ratchets/bends.toml", BENDS_TOML),
+            ("players/alice.toml", "[ratchets.bendz]"),
+        ]);
+
+        let error = errors(root.path());
+
+        assert!(error.contains("players/alice.toml"), "{error}");
+        assert!(error.contains("no ratchets/bendz.toml"), "{error}");
+    }
+
+    #[test]
+    fn a_name_used_by_a_bag_and_a_table_is_refused() {
+        let root = root_with(&[
+            ("bags/loot.toml", ARTIFACTS_TOML),
+            ("tables/loot.toml", RUMOURS_TOML),
+        ]);
+
+        let error = errors(root.path());
+
+        assert!(error.contains("bags/loot.toml"), "{error}");
+        assert!(error.contains("tables/loot.toml"), "{error}");
+    }
+
+    // A player's copy is always named with the player, as `alice/bends`.
+    #[test]
+    fn a_table_can_share_a_name_with_a_ratchet_kept_per_player() {
+        let root = root_with(&[
+            ("tables/bends.toml", RUMOURS_TOML),
+            ("ratchets/bends.toml", BENDS_TOML),
+            ("players/alice.toml", "[ratchets.bends]"),
+        ]);
+
+        let loaded = load_from(root.path()).unwrap();
+
+        assert!(loaded.tables.contains_key("bends"));
+        assert!(loaded.players["alice"].ratchets.contains_key("bends"));
     }
 
     #[test]

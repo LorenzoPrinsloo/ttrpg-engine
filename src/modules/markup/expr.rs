@@ -1,3 +1,6 @@
+use std::fmt::{self, Display};
+use std::ops::RangeInclusive;
+
 use crate::encounters::Die;
 
 // Sanity caps, so `[9999999d9999999]` cannot be used as a resource bomb.
@@ -57,6 +60,43 @@ impl DiceExpr {
             })
             .sum()
     }
+
+    // The lowest and highest totals it can roll, so a ratchet's check can
+    // tell whether its rows cover every roll.
+    pub(crate) fn span(&self) -> RangeInclusive<i64> {
+        let (low, high) = self.terms.iter().fold((0, 0), |(low, high), (sign, term)| {
+            let (least, most) = term.span().into_inner();
+            match sign {
+                Sign::Add => (low + least, high + most),
+                Sign::Sub => (low - most, high - least),
+            }
+        });
+        low..=high
+    }
+}
+
+// As it is written, so it parses back to the same expression: `2d6+3`.
+impl Display for DiceExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, (sign, term)) in self.terms.iter().enumerate() {
+            match (index, sign) {
+                (0, Sign::Add) => {}
+                (_, Sign::Add) => write!(f, "+")?,
+                (_, Sign::Sub) => write!(f, "-")?,
+            }
+            write!(f, "{term}")?;
+        }
+        Ok(())
+    }
+}
+
+impl Display for Term {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Roll(die) => write!(f, "{die}"),
+            Self::Const(value) => write!(f, "{value}"),
+        }
+    }
 }
 
 impl Term {
@@ -81,10 +121,27 @@ impl Term {
             Self::Const(value) => value,
         }
     }
+
+    // The lowest and highest a term can be
+    fn span(self) -> RangeInclusive<i64> {
+        match self {
+            Self::Roll(Die { n, sides }) => i64::from(n)..=i64::from(n) * i64::from(sides),
+            Self::Const(value) => i64::from(value)..=i64::from(value),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_expression_shows_as_it_is_written() {
+        for raw in ["1d10", "2d6+3", "1d100-1", "4", "1d5-10+2d4"] {
+            let expr = DiceExpr::parse(raw).unwrap();
+
+            assert_eq!(expr.to_string(), raw);
+        }
+    }
+
     use proptest::collection::vec;
     use proptest::prop_oneof;
     use proptest::strategy::{Just, Strategy};

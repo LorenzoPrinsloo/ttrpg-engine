@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::modules::config::RowsFile;
 use crate::modules::draw::Draw;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(
     try_from = "RowsFile",
     into = "RowsFile",
@@ -26,7 +26,7 @@ pub struct Table<T> {
     unique: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Item<T> {
     pub(crate) value: T,
     pub(crate) available: bool,
@@ -39,7 +39,7 @@ impl<T> Item<T> {
 }
 
 // Why a table could not be built. The loader adds the file name.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub enum TableError {
     Overlap(RangeInclusive<u32>, RangeInclusive<u32>),
     Empty,
@@ -101,6 +101,21 @@ impl<T: Clone + Eq + std::hash::Hash> Table<T> {
             let (a, b) = (w[0], w[1]);
             (b.start() <= a.end()).then_some((a, b))
         })
+    }
+}
+
+impl<T> Table<T> {
+    // The row covering the given `number`, used or not: a ratchet's check
+    // looks its rows up rather than drawing them. `None` in a gap.
+    pub(crate) fn at(&self, number: u32) -> Option<(&RangeInclusive<u32>, &T)> {
+        if number > self.max || number < self.min {
+            return None;
+        } else {
+            self.items
+                .iter()
+                .find(|(k, _)| k.contains(&number))
+                .map(|(k, v)| (k, &v.value))
+        }
     }
 }
 

@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{self, Display};
 use std::io::{self, BufRead, Write};
 
 use colored::Colorize;
@@ -7,34 +9,35 @@ use crate::modules::config::Tables;
 use crate::modules::draw::Draw;
 use crate::modules::encounters::Encounter;
 use crate::modules::markup::{self, DiceExpr};
+use crate::modules::players::Player;
+use crate::modules::ratchets::{Effects, Outcome, Ratchet, RowHits};
 use crate::modules::tables::Table;
-
-type NamedBag = (String, Bag<Encounter>);
-type NamedTable = (String, Table<Encounter>);
+use crate::modules::track::{Moved, Track};
 
 const HELP: &str = "\
-**tables**            the tables loaded and how much is left in each
+**tables**          the tables loaded, how much is left in each, and ratchet levels
 **draw** *table* [n]  draw n items, default 1; table names can be abbreviated
+**check** *ratchet*   roll a ratchet's check against its level
+**effects** *ratchet* what a ratchet has done: the rows it has hit, or its steps in force
+**push** *ratchet n*  raise a ratchet's level by n, a number or dice such as 1d10
+**pull** *ratchet n*  lower a ratchet's level by n, stopping at its floor
 **refill** [*table*]  put everything back, every table if none is named
 **reset** [*table*]   back to how its file has it, every table if none is named
 **roll** *2d6+3*      roll a dice expression
 **render** *markup*   preview a markup string
-**quit**              leave, as does ctrl-D";
+**quit**            leave, as does ctrl-D
 
-// Runs a session over `bags` and `tables`. With `args` it runs them as a
-// single command and exits; otherwise it prompts until `quit` or end of input.
-// `original` is the config as its files have it, before any saved session
-// was laid over it, for `reset` to go back to. `save` is handed the bags and
-// tables after every command that changed them, so quitting any way at all
-// loses nothing.
-pub fn run(
-    bags: Vec<NamedBag>,
-    tables: Vec<NamedTable>,
-    original: Tables,
-    args: &[String],
-    mut save: impl FnMut(&[NamedBag], &[NamedTable]),
-) {
-    let mut session = Session::new(bags, tables, original);
+A player's own copy of a ratchet is named *player/ratchet*, as in **check** *alice/bends*.
+**push**, **pull** and **check** also take \\*/*ratchet* for every player's copy, each rolled on its own.";
+
+// Runs a session over `current`: the config with any saved session laid
+// over it. With `args` it runs them as a single command and exits; otherwise
+// it prompts until `quit` or end of input. `original` is the config as its
+// files have it, for `reset` to go back to. `save` is handed everything after
+// every command that changed something, so quitting any way at all loses
+// nothing.
+pub fn run(current: Tables, original: Tables, args: &[String], mut save: impl FnMut(&Tables)) {
+    let mut session = Session::new(current, original);
 
     if !args.is_empty() {
         session.command(&args.join(" "));
@@ -82,47 +85,61 @@ enum Flow {
     Quit,
 }
 
+// Which way `push` and `pull` move a ratchet's level.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Direction {
+    Up,
+    Down,
+}
+
 struct Session {
-    bags: Vec<NamedBag>,
-    tables: Vec<NamedTable>,
+    current: Tables,
     original: Tables,
-    // Whether a draw, refill or reset reached anything since the last save.
+    // Whether a draw, check, push, pull, refill or reset reached anything
+    // since the last save.
     changed: bool,
 }
 
-// The one bag or table a name resolved to. Borrowing it here rather than
-// handing back an index keeps the two lists from being mixed up.
-enum Found<'a> {
-    Bag(&'a str, &'a mut Bag<Encounter>),
-    Table(&'a str, &'a mut Table<Encounter>),
+// The one bag, table or ratchet a name resolved to. Borrowing it here rather
+// than handing back a key keeps the lists from being mixed up.
+enum Found<'s> {
+    Bag(&'s str, &'s mut Bag<Encounter>),
+    Table(&'s str, &'s mut Table<Encounter>),
+    Ratchet(Label<'s>, &'s mut Ratchet<Encounter>),
+}
+
+// How a ratchet is named: `bends` when it is shared, `alice/bends` for a
+// player's own copy.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+struct Label<'s> {
+    player: Option<&'s str>,
+    ratchet: &'s str,
+}
+
+impl Display for Label<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { player, ratchet } = self;
+        match player {
+            Some(player) => write!(f, "{player}/{ratchet}"),
+            None => write!(f, "{ratchet}"),
+        }
+    }
 }
 
 impl Session {
-    // Names address everything in the session, so a repeated one would leave
-    // an entry unreachable.
-    fn new(bags: Vec<NamedBag>, tables: Vec<NamedTable>, original: Tables) -> Self {
-        let mut names: Vec<&str> = bags.iter().map(|(name, _)| name.as_str()).collect();
-        names.extend(tables.iter().map(|(name, _)| name.as_str()));
-        names.sort_unstable();
-
-        if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
-            panic!(
-                "two tables are called {:?}, names have to be unique",
-                pair[0]
-            );
-        }
-
-        Session {
-            bags,
-            tables,
+    // The loader has already refused a name used twice, so every entry can be
+    // reached by name.
+    fn new(current: Tables, original: Tables) -> Self {
+        Self {
+            current,
             original,
             changed: false,
         }
     }
 
-    fn save_if_changed(&mut self, save: &mut impl FnMut(&[NamedBag], &[NamedTable])) {
+    fn save_if_changed(&mut self, save: &mut impl FnMut(&Tables)) {
         if std::mem::take(&mut self.changed) {
-            save(&self.bags, &self.tables);
+            save(&self.current);
         }
     }
 
@@ -136,6 +153,10 @@ impl Session {
             "help" | "?" => println!("{}", markup::render(HELP)),
             "tables" | "ls" => self.list(),
             "draw" | "d" => self.draw(rest),
+            "check" => self.check(rest),
+            "effects" => self.effects(rest),
+            "push" => self.shift(rest, Direction::Up),
+            "pull" => self.shift(rest, Direction::Down),
             "refill" => self.refill(rest),
             "reset" => self.reset(rest),
             "roll" => roll(rest),
@@ -148,14 +169,34 @@ impl Session {
     }
 
     fn list(&self) {
+        let Tables {
+            bags,
+            tables,
+            ratchets,
+            players,
+            hashes: _,
+        } = &self.current;
+
         println!("Bags");
-        for (name, bag) in &self.bags {
+        for (name, bag) in bags {
             println!("{}", row(name, bag));
         }
 
         println!("Tables");
-        for (name, table) in &self.tables {
+        for (name, table) in tables {
             println!("{}", row(name, table));
+        }
+
+        println!("Ratchets");
+        for (name, ratchet) in ratchets {
+            println!("{}", level_row(name, ratchet));
+        }
+
+        println!("Players");
+        for (player, Player { ratchets }) in players {
+            for (name, ratchet) in ratchets {
+                println!("{}", level_row(&format!("{player}/{name}"), ratchet));
+            }
         }
     }
 
@@ -166,18 +207,77 @@ impl Session {
         match self.resolve(name) {
             Some(Found::Bag(name, bag)) => draw_from(name, bag, count),
             Some(Found::Table(name, table)) => draw_from(name, table, count),
+            Some(Found::Ratchet(label, _)) => {
+                println!("{label} is a ratchet, `check {label}` rolls against its level");
+                return;
+            }
             None => return,
         }
         self.changed = true;
     }
 
+    // `check <name>`: rolls a ratchet's check against its level, or each
+    // player's copy for `*/ratchet`. Only a hit is recorded, so a miss saves
+    // nothing.
+    fn check(&mut self, name: &str) {
+        // Counted rather than `any`, which would stop at the first hit.
+        let recorded = self
+            .resolve_ratchets(name)
+            .into_iter()
+            .map(|(label, ratchet)| roll_check(label, ratchet))
+            .filter(|recorded| *recorded)
+            .count();
+        if recorded > 0 {
+            self.changed = true;
+        }
+    }
+
+    // `effects <name>`: what a ratchet has done so far. Only looks, so it
+    // never saves.
+    fn effects(&mut self, name: &str) {
+        match self.resolve(name) {
+            Some(Found::Ratchet(label, ratchet)) => {
+                println!("{}: {}", label.to_string().red(), level_text(ratchet));
+                print_effects(ratchet);
+            }
+            Some(Found::Bag(name, _) | Found::Table(name, _)) => {
+                println!("{name} is not a ratchet, `draw {name}` draws from it");
+            }
+            None => {}
+        }
+    }
+
+    // `push <name> <amount>` and `pull <name> <amount>`, where the amount is a
+    // number or a dice expression, rolled once for each ratchet it moves.
+    fn shift(&mut self, rest: &str, direction: Direction) {
+        let Some((name, expr)) = rest.rsplit_once(' ') else {
+            println!("name a ratchet and how far, as in `push bends 1d10`");
+            return;
+        };
+        let Some(dice) = DiceExpr::parse(expr) else {
+            println!("{expr:?} is not a dice expression, try `1d10` or `3`");
+            return;
+        };
+
+        // Counted rather than `any`, which would stop at the first to move.
+        let moved = self
+            .resolve_ratchets(name.trim())
+            .into_iter()
+            .map(|(label, ratchet)| move_level(label, ratchet, expr, &dice, direction))
+            .filter(|moved| *moved)
+            .count();
+        if moved > 0 {
+            self.changed = true;
+        }
+    }
+
     // `refill [name]`, or everything when no name is given.
     fn refill(&mut self, name: &str) {
         if name.is_empty() {
-            for (name, bag) in &mut self.bags {
+            for (name, bag) in &mut self.current.bags {
                 refill_one(name, bag);
             }
-            for (name, table) in &mut self.tables {
+            for (name, table) in &mut self.current.tables {
                 refill_one(name, table);
             }
             self.changed = true;
@@ -187,6 +287,15 @@ impl Session {
         match self.resolve(name) {
             Some(Found::Bag(name, bag)) => refill_one(name, bag),
             Some(Found::Table(name, table)) => refill_one(name, table),
+            // Only by name: a bare `refill` is for the tables, and leaves
+            // ratchets where the game has put them.
+            Some(Found::Ratchet(label, ratchet)) => {
+                ratchet.clear();
+                println!(
+                    "{label} is back to level {} with no hits recorded",
+                    ratchet.level()
+                );
+            }
             None => return,
         }
         self.changed = true;
@@ -197,22 +306,20 @@ impl Session {
     // starts with `remaining` or `used` set starts that way again.
     fn reset(&mut self, name: &str) {
         if name.is_empty() {
-            self.bags = self.original.bags.clone().into_iter().collect();
-            self.tables = self.original.tables.clone().into_iter().collect();
+            self.current = self.original.clone();
             self.changed = true;
             println!("everything is back to how its file has it");
             return;
         }
 
-        // Taken apart so the lists can be borrowed while reading `original`.
+        // Taken apart so `current` can be borrowed while reading `original`.
         let Self {
-            bags,
-            tables,
+            current,
             original,
             changed,
         } = self;
 
-        match resolve(bags, tables, name) {
+        match resolve(current, name) {
             Some(Found::Bag(name, bag)) => {
                 let file = original.bags.get(name);
                 *bag = file
@@ -227,53 +334,111 @@ impl Session {
                     .clone();
                 println!("{name} is back to how its file has it");
             }
+            Some(Found::Ratchet(label, ratchet)) => {
+                let file = match label.player {
+                    Some(player) => original
+                        .players
+                        .get(player)
+                        .and_then(|owner| owner.ratchets.get(label.ratchet)),
+                    None => original.ratchets.get(label.ratchet),
+                };
+                *ratchet = file
+                    .expect("internal error: every ratchet comes from the config")
+                    .clone();
+                println!("{label} is back to how its files have it");
+            }
             None => return,
         }
         *changed = true;
     }
 
     fn resolve(&mut self, name: &str) -> Option<Found<'_>> {
-        resolve(&mut self.bags, &mut self.tables, name)
+        resolve(&mut self.current, name)
+    }
+
+    // The ratchets `name` addresses: one, or every player's copy for
+    // `*/ratchet`, each to be rolled for on its own, as each crewmember rolls
+    // for their own Bends. A bag or table gets a hint instead.
+    fn resolve_ratchets(&mut self, name: &str) -> Vec<(Label<'_>, &mut Ratchet<Encounter>)> {
+        if let Some(ratchet) = name.strip_prefix("*/") {
+            return resolve_crew(&mut self.current.players, ratchet);
+        }
+
+        match self.resolve(name) {
+            Some(Found::Ratchet(label, ratchet)) => vec![(label, ratchet)],
+            Some(Found::Bag(name, _) | Found::Table(name, _)) => {
+                println!("{name} is not a ratchet, `draw {name}` draws from it");
+                Vec::new()
+            }
+            None => Vec::new(),
+        }
     }
 }
 
-// Borrows the one bag or table `name` addresses, telling the user when that
-// is not exactly one of them. Takes the lists rather than the session, so a
-// caller can hold other parts of the session at the same time.
-fn resolve<'s>(
-    bags: &'s mut [NamedBag],
-    tables: &'s mut [NamedTable],
-    name: &str,
-) -> Option<Found<'s>> {
+// Borrows the one bag, table or ratchet `name` addresses, telling the user
+// when that is not exactly one of them. A player's own copy is addressed as
+// `player/ratchet`. Takes `current` rather than the session, so a caller can
+// hold other parts of the session at the same time.
+fn resolve<'s>(current: &'s mut Tables, name: &str) -> Option<Found<'s>> {
     if name.is_empty() {
         println!("which table? `tables` lists them");
         return None;
     }
 
+    let Tables {
+        bags,
+        tables,
+        ratchets,
+        players,
+        hashes: _,
+    } = current;
+
+    // Names come from file stems, which can't hold a `/`.
+    if let Some((player, ratchet)) = name.split_once('/') {
+        if player == "*" {
+            println!("`*/` names every player's copy, which only `push`, `pull` and `check` take");
+            return None;
+        }
+        let (player, owner) = resolve_in(players, player, "player")?;
+        let (ratchet, copy) = resolve_in(&mut owner.ratchets, ratchet, "ratchet")?;
+        let label = Label {
+            player: Some(player),
+            ratchet,
+        };
+        return Some(Found::Ratchet(label, copy));
+    }
+
     let bag_matches = name_matches(bags, name);
     let table_matches = name_matches(tables, name);
+    let ratchet_matches = name_matches(ratchets, name);
 
-    match (&bag_matches[..], &table_matches[..]) {
-        ([index], []) => {
-            let (name, bag) = &mut bags[*index];
+    match (&bag_matches[..], &table_matches[..], &ratchet_matches[..]) {
+        ([index], [], []) => {
+            let (name, bag) = nth_mut(bags, *index);
             Some(Found::Bag(name, bag))
         }
-        ([], [index]) => {
-            let (name, table) = &mut tables[*index];
+        ([], [index], []) => {
+            let (name, table) = nth_mut(tables, *index);
             Some(Found::Table(name, table))
         }
-        ([], []) => {
-            println!("no table called {name:?}, `tables` lists them");
+        ([], [], [index]) => {
+            let (ratchet, shared) = nth_mut(ratchets, *index);
+            let label = Label {
+                player: None,
+                ratchet,
+            };
+            Some(Found::Ratchet(label, shared))
+        }
+        ([], [], []) => {
+            not_found(players, name);
             None
         }
-        // Several entries share the prefix, or a bag and a table do.
-        // Construction rejects duplicate names, so typing more resolves it.
+        // Several entries share the prefix, across one list or several. The
+        // loader refuses duplicate names, so typing more resolves it.
         _ => {
-            let bag_entries = bag_matches.iter().map(|index| &bags[*index]);
-            let table_entries = table_matches.iter().map(|index| &tables[*index]);
-            let matched: Vec<&str> = bag_entries
-                .map(|(label, _)| label.as_str())
-                .chain(table_entries.map(|(label, _)| label.as_str()))
+            let matched: Vec<&str> = labels(bags, &bag_matches)
+                .chain(labels(tables, &table_matches))
+                .chain(labels(ratchets, &ratchet_matches))
                 .collect();
 
             println!("{name:?} matches {}", matched.join(", "));
@@ -282,18 +447,135 @@ fn resolve<'s>(
     }
 }
 
-// Indexes of the entries `name` addresses. An exact name wins outright, so a
-// name that is also the prefix of another stays reachable.
-fn name_matches<S>(entries: &[(String, S)], name: &str) -> Vec<usize> {
-    if let Some(index) = entries.iter().position(|(label, _)| label == name) {
+// `*/name`: every player's copy of the one ratchet `name` addresses, matched
+// as any name is, exactly or by a prefix only one ratchet has. Players
+// without it are left out.
+fn resolve_crew<'s>(
+    players: &'s mut BTreeMap<String, Player>,
+    name: &str,
+) -> Vec<(Label<'s>, &'s mut Ratchet<Encounter>)> {
+    let matched: BTreeSet<&str> = players
+        .values()
+        .flat_map(|owner| owner.ratchets.keys())
+        .map(String::as_str)
+        .filter(|ratchet| ratchet.starts_with(name))
+        .collect();
+    let picked = if matched.contains(name) {
+        Some(name)
+    } else if matched.len() == 1 {
+        matched.first().copied()
+    } else {
+        None
+    };
+
+    // Owned, so the players can be borrowed again to reach their copies.
+    let Some(picked) = picked.map(str::to_string) else {
+        if matched.is_empty() {
+            println!("no player has a ratchet called {name:?}, `tables` lists them");
+        } else {
+            let listed: Vec<&str> = matched.into_iter().collect();
+            println!("{name:?} matches {}", listed.join(", "));
+        }
+        return Vec::new();
+    };
+
+    players
+        .iter_mut()
+        .filter_map(|(player, owner)| {
+            let (ratchet, copy) = owner
+                .ratchets
+                .iter_mut()
+                .find(|(ratchet, _)| ratchet.as_str() == picked)?;
+            let label = Label {
+                player: Some(player.as_str()),
+                ratchet,
+            };
+            Some((label, copy))
+        })
+        .collect()
+}
+
+// The one entry `name` addresses among the given `entries`, telling the user
+// when that is not exactly one. `kind` says what is being looked for.
+fn resolve_in<'s, S>(
+    entries: &'s mut BTreeMap<String, S>,
+    name: &str,
+    kind: &str,
+) -> Option<(&'s str, &'s mut S)> {
+    let matches = name_matches(entries, name);
+
+    match matches[..] {
+        [index] => Some(nth_mut(entries, index)),
+        [] => {
+            println!("no {kind} called {name:?}, `tables` lists them");
+            None
+        }
+        _ => {
+            let matched: Vec<&str> = labels(entries, &matches).collect();
+            println!("{name:?} matches {}", matched.join(", "));
+            None
+        }
+    }
+}
+
+// Nothing shared is called `name`, but it may be a ratchet each player has
+// their own copy of, which needs the player named.
+fn not_found(players: &BTreeMap<String, Player>, name: &str) {
+    let copies: Vec<String> = players
+        .iter()
+        .flat_map(|(player, owner)| {
+            owner
+                .ratchets
+                .keys()
+                .filter(|ratchet| ratchet.starts_with(name))
+                .map(move |ratchet| format!("{player}/{ratchet}"))
+        })
+        .collect();
+
+    if copies.is_empty() {
+        println!("no table called {name:?}, `tables` lists them");
+    } else {
+        println!(
+            "{name:?} is kept per player, name one: {}",
+            copies.join(", ")
+        );
+    }
+}
+
+// Indexes, in name order, of the entries `name` addresses. An exact name wins
+// outright, so a name that is also the prefix of another stays reachable.
+fn name_matches<S>(entries: &BTreeMap<String, S>, name: &str) -> Vec<usize> {
+    if let Some(index) = entries.keys().position(|label| label == name) {
         return vec![index];
     }
 
     entries
-        .iter()
+        .keys()
         .enumerate()
-        .filter_map(|(index, (label, _))| label.starts_with(name).then_some(index))
+        .filter_map(|(index, label)| label.starts_with(name).then_some(index))
         .collect()
+}
+
+// The entry `name_matches` counted as `index`, with its name borrowed from
+// the map for as long as the entry is.
+fn nth_mut<S>(entries: &mut BTreeMap<String, S>, index: usize) -> (&str, &mut S) {
+    let (name, entry) = entries
+        .iter_mut()
+        .nth(index)
+        .expect("internal error: the index came from these entries");
+    (name, entry)
+}
+
+// The names `name_matches` gave as the given `indexes`.
+fn labels<'s, S>(
+    entries: &'s BTreeMap<String, S>,
+    indexes: &[usize],
+) -> impl Iterator<Item = &'s str> {
+    entries
+        .keys()
+        .enumerate()
+        .filter(move |(index, _)| indexes.contains(index))
+        .map(|(_, label)| label.as_str())
 }
 
 fn draw_from<S: Draw<Item = Encounter>>(name: &str, source: &mut S, count: usize) {
@@ -317,6 +599,107 @@ fn split_count(rest: &str) -> (&str, usize) {
             Err(_) => (rest, 1),
         },
         None => (rest, 1),
+    }
+}
+
+// Rolls one ratchet's check and says how it went. Whether a hit was
+// recorded, for the caller to know to save.
+fn roll_check(label: Label<'_>, ratchet: &mut Ratchet<Encounter>) -> bool {
+    let name = label.to_string();
+    let level = ratchet.level();
+
+    match ratchet.check() {
+        Ok(Outcome::NoCheck) => {
+            println!("{name} has no check, its effects follow its level");
+            false
+        }
+        Ok(Outcome::Safe { roll }) => {
+            println!("{}: rolled {roll} against {level}, safe", name.red());
+            false
+        }
+        Ok(Outcome::Applied { roll, effect }) => {
+            println!("{}: rolled {roll} against {level}: {effect}", name.red());
+            true
+        }
+        Ok(Outcome::Exhausted { roll, effect }) => {
+            println!(
+                "{}: rolled {roll} against {level}, already used up: {effect}",
+                name.red()
+            );
+            true
+        }
+        Err(error) => {
+            println!("{name}: {error}");
+            false
+        }
+    }
+}
+
+// Moves one ratchet by a fresh roll of `dice`, the given `expr` as typed, and
+// says how it went. Whether it moved, for the caller to know to save.
+fn move_level(
+    label: Label<'_>,
+    ratchet: &mut Ratchet<Encounter>,
+    expr: &str,
+    dice: &DiceExpr,
+    direction: Direction,
+) -> bool {
+    let rolled = dice.eval();
+    let Ok(amount) = u32::try_from(rolled) else {
+        println!("{label}: {expr} rolled {rolled}, a level can't move by less than 0");
+        return false;
+    };
+
+    let Moved { from, to } = match direction {
+        Direction::Up => ratchet.push(amount),
+        Direction::Down => ratchet.pull(amount),
+    };
+    println!(
+        "{}: {expr} = {rolled}, level {from} → {to}",
+        label.to_string().red()
+    );
+    true
+}
+
+// One line of `tables` for a ratchet, as `  bends       level 7, floor 5`.
+fn level_row(name: &str, ratchet: &Ratchet<Encounter>) -> String {
+    format!("  {name:<12}{}", level_text(ratchet))
+}
+
+// A ratchet's level, with its floor when it has one: `level 7, floor 5`.
+fn level_text(ratchet: &Ratchet<Encounter>) -> String {
+    match ratchet.floor {
+        0 => format!("level {}", ratchet.level()),
+        floor => format!("level {}, floor {floor}", ratchet.level()),
+    }
+}
+
+// The body of `effects`, one effect a line. Dice are written out, not rolled:
+// a fresh roll would print a number the table never saw.
+fn print_effects(ratchet: &Ratchet<Encounter>) {
+    match ratchet.effects() {
+        Effects::Hits(rows) if rows.is_empty() => println!("  nothing has come up yet"),
+        Effects::Hits(rows) => {
+            for RowHits {
+                effect,
+                hits,
+                applied,
+            } in rows
+            {
+                let used_up = if hits > applied {
+                    format!(" (came up {hits} times, used up)")
+                } else {
+                    String::new()
+                };
+                println!("  {applied}×  {}{used_up}", effect.unrolled());
+            }
+        }
+        Effects::Steps(steps) if steps.is_empty() => println!("  nothing in force at this level"),
+        Effects::Steps(steps) => {
+            for effect in steps {
+                println!("  {}", effect.unrolled());
+            }
+        }
     }
 }
 
@@ -347,9 +730,11 @@ fn roll(expr: &str) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::HashMap;
+    use std::num::NonZeroU32;
 
     use super::*;
+    use crate::modules::ratchets::{Check, CheckRow, Payoff, Trigger, Uses};
 
     fn bag() -> Bag<Encounter> {
         Bag::try_new(
@@ -368,53 +753,101 @@ mod tests {
         .unwrap()
     }
 
-    // A session straight from its files: what it starts with is the original.
-    fn fresh(bags: Vec<NamedBag>, tables: Vec<NamedTable>) -> Session {
-        let original = Tables {
-            bags: bags.iter().cloned().collect(),
-            tables: tables.iter().cloned().collect(),
-            hashes: Default::default(),
+    // A ratchet at the given `level` whose check always rolls 3 and hits
+    // when that is at or over the level, so at 0 every check hits. Its one
+    // row applies once.
+    fn ratchet(level: u32) -> Ratchet<Encounter> {
+        let row = CheckRow {
+            effect: Encounter::markup("gain Paranoid"),
+            uses: Uses::Limited(NonZeroU32::MIN),
         };
-        Session::new(bags, tables, original)
+        let rows = Table::try_new(HashMap::from([(1..=10, (row, false))]), false).unwrap();
+        let check = Check::try_new("3".to_string(), Trigger::AtOrOver, rows).unwrap();
+        Ratchet::try_new(level, 0, Payoff::Check(check)).unwrap()
     }
 
-    // One bag and two tables, so a table index can land past the end of the
-    // bag list.
+    // A player with their own copy of a ratchet called "fear".
+    fn player() -> Player {
+        Player {
+            ratchets: BTreeMap::from([("fear".to_string(), ratchet(0))]),
+        }
+    }
+
+    // A session straight from its files: what it starts with is the original.
+    fn fresh(current: Tables) -> Session {
+        Session::new(current.clone(), current)
+    }
+
+    // One bag, two tables, a shared ratchet, and two players with their own
+    // copies of another.
     fn session() -> Session {
-        fresh(
-            vec![("artifacts".to_string(), bag())],
-            vec![
+        fresh(Tables {
+            bags: BTreeMap::from([("artifacts".to_string(), bag())]),
+            tables: BTreeMap::from([
                 ("encounters".to_string(), table(false)),
                 ("rumours".to_string(), table(true)),
-            ],
-        )
+            ]),
+            ratchets: BTreeMap::from([("bends".to_string(), ratchet(0))]),
+            players: BTreeMap::from([
+                ("alice".to_string(), player()),
+                ("bob".to_string(), player()),
+            ]),
+            hashes: BTreeMap::new(),
+        })
+    }
+
+    // The session's ratchet called `name`, as `bends` or `alice/fear`.
+    fn ratchet_named<'s>(session: &'s Session, name: &str) -> &'s Ratchet<Encounter> {
+        match name.split_once('/') {
+            Some((player, ratchet)) => &session.current.players[player].ratchets[ratchet],
+            None => &session.current.ratchets[name],
+        }
+    }
+
+    fn level(session: &Session, name: &str) -> u32 {
+        ratchet_named(session, name).level()
+    }
+
+    fn hits(session: &Session, name: &str) -> BTreeMap<u32, u32> {
+        ratchet_named(session, name).triggered_effects_count.clone()
     }
 
     // How many are left in the bag or table called `name`.
     fn left(session: &Session, name: &str) -> usize {
-        let bag = session.bags.iter().find(|(label, _)| label == name);
-        let table = session.tables.iter().find(|(label, _)| label == name);
+        let bag = session.current.bags.get(name);
+        let table = session.current.tables.get(name);
 
         match (bag, table) {
-            (Some((_, bag)), None) => bag.remaining(),
-            (None, Some((_, table))) => table.remaining(),
+            (Some(bag), None) => bag.remaining(),
+            (None, Some(table)) => table.remaining(),
             _ => panic!("no single entry called {name:?}"),
         }
     }
 
-    fn resolved<'a>(session: &'a mut Session, name: &str) -> Option<&'a str> {
+    fn resolved(session: &mut Session, name: &str) -> Option<String> {
         match session.resolve(name)? {
-            Found::Bag(name, _) | Found::Table(name, _) => Some(name),
+            Found::Bag(name, _) | Found::Table(name, _) => Some(name.to_string()),
+            Found::Ratchet(label, _) => Some(label.to_string()),
         }
     }
 
     #[test]
-    fn names_resolve_across_both_lists() {
+    fn names_resolve_across_every_list() {
         let mut session = session();
 
-        assert_eq!(resolved(&mut session, "artifacts"), Some("artifacts"));
-        assert_eq!(resolved(&mut session, "encounters"), Some("encounters"));
-        assert_eq!(resolved(&mut session, "rumours"), Some("rumours"));
+        assert_eq!(
+            resolved(&mut session, "artifacts").as_deref(),
+            Some("artifacts")
+        );
+        assert_eq!(
+            resolved(&mut session, "encounters").as_deref(),
+            Some("encounters")
+        );
+        assert_eq!(
+            resolved(&mut session, "rumours").as_deref(),
+            Some("rumours")
+        );
+        assert_eq!(resolved(&mut session, "bends").as_deref(), Some("bends"));
         assert_eq!(resolved(&mut session, "nope"), None);
     }
 
@@ -422,39 +855,34 @@ mod tests {
     fn prefixes_resolve_when_they_match_one_entry() {
         let mut session = session();
 
-        assert_eq!(resolved(&mut session, "art"), Some("artifacts"));
-        assert_eq!(resolved(&mut session, "enc"), Some("encounters"));
-        assert_eq!(resolved(&mut session, "r"), Some("rumours"));
+        assert_eq!(resolved(&mut session, "art").as_deref(), Some("artifacts"));
+        assert_eq!(resolved(&mut session, "enc").as_deref(), Some("encounters"));
+        assert_eq!(resolved(&mut session, "r").as_deref(), Some("rumours"));
     }
 
     #[test]
     fn an_exact_name_wins_over_a_longer_one() {
-        let mut session = fresh(
-            vec![("art".to_string(), bag()), ("artifacts".to_string(), bag())],
-            vec![],
-        );
+        let mut session = fresh(Tables {
+            bags: BTreeMap::from([("art".to_string(), bag()), ("artifacts".to_string(), bag())]),
+            ..Tables::default()
+        });
 
-        assert_eq!(resolved(&mut session, "art"), Some("art"));
-        assert_eq!(resolved(&mut session, "artif"), Some("artifacts"));
+        assert_eq!(resolved(&mut session, "art").as_deref(), Some("art"));
+        assert_eq!(
+            resolved(&mut session, "artif").as_deref(),
+            Some("artifacts")
+        );
     }
 
     #[test]
     fn a_prefix_matching_a_bag_and_a_table_resolves_to_neither() {
-        let mut session = fresh(
-            vec![("relics".to_string(), bag())],
-            vec![("rumours".to_string(), table(false))],
-        );
+        let mut session = fresh(Tables {
+            bags: BTreeMap::from([("relics".to_string(), bag())]),
+            tables: BTreeMap::from([("rumours".to_string(), table(false))]),
+            ..Tables::default()
+        });
 
         assert_eq!(resolved(&mut session, "r"), None);
-    }
-
-    #[test]
-    #[should_panic(expected = "names have to be unique")]
-    fn a_name_used_by_a_bag_and_a_table_is_rejected() {
-        fresh(
-            vec![("loot".to_string(), bag())],
-            vec![("loot".to_string(), table(false))],
-        );
     }
 
     #[test]
@@ -504,19 +932,17 @@ mod tests {
     #[test]
     fn a_row_counts_down_only_when_drawing_exhausts() {
         let session = session();
-        let (name, bag) = &session.bags[0];
-        let (rolling, table) = &session.tables[0];
-        let (consuming, unique_table) = &session.tables[1];
+        let Tables { bags, tables, .. } = &session.current;
 
-        assert!(row(name, bag).contains("1 left"));
-        assert!(row(rolling, table).contains("1 rows"));
-        assert!(row(consuming, unique_table).contains("1 left  unique"));
+        assert!(row("artifacts", &bags["artifacts"]).contains("1 left"));
+        assert!(row("encounters", &tables["encounters"]).contains("1 rows"));
+        assert!(row("rumours", &tables["rumours"]).contains("1 left  unique"));
     }
 
     fn saves(session: &mut Session, line: &str) -> usize {
         let mut count = 0;
         session.command(line);
-        session.save_if_changed(&mut |_: &[NamedBag], _: &[NamedTable]| count += 1);
+        session.save_if_changed(&mut |_: &Tables| count += 1);
         count
     }
 
@@ -572,7 +998,10 @@ mod tests {
 
     #[test]
     fn reset_goes_back_to_the_file_where_refill_fills_up() {
-        let mut session = fresh(vec![("loot".to_string(), part_drawn())], Vec::new());
+        let mut session = fresh(Tables {
+            bags: BTreeMap::from([("loot".to_string(), part_drawn())]),
+            ..Tables::default()
+        });
         session.command("draw loot 3");
         assert_eq!(left(&session, "loot"), 0);
 
@@ -595,22 +1024,335 @@ mod tests {
         let original = Tables {
             bags: BTreeMap::from([("loot".to_string(), part_drawn())]),
             tables: BTreeMap::from([("rumours".to_string(), table(true))]),
-            hashes: Default::default(),
+            ratchets: BTreeMap::from([("bends".to_string(), ratchet(0))]),
+            players: BTreeMap::from([("alice".to_string(), player())]),
+            hashes: BTreeMap::new(),
         };
         let used = {
             let mut used = table(true);
             used.draw();
             used
         };
-        let mut session = Session::new(
-            vec![("loot".to_string(), emptied)],
-            vec![("rumours".to_string(), used)],
-            original,
-        );
+        // And the ratchets checked once, so they have a hit recorded.
+        let checked = {
+            let mut checked = ratchet(0);
+            checked.check().unwrap();
+            checked
+        };
+        let current = Tables {
+            bags: BTreeMap::from([("loot".to_string(), emptied)]),
+            tables: BTreeMap::from([("rumours".to_string(), used)]),
+            ratchets: BTreeMap::from([("bends".to_string(), checked.clone())]),
+            players: BTreeMap::from([(
+                "alice".to_string(),
+                Player {
+                    ratchets: BTreeMap::from([("fear".to_string(), checked)]),
+                },
+            )]),
+            hashes: BTreeMap::new(),
+        };
+        let mut session = Session::new(current, original);
 
         session.command("reset");
 
         assert_eq!(left(&session, "loot"), 3);
         assert_eq!(left(&session, "rumours"), 1);
+        assert!(hits(&session, "bends").is_empty());
+        assert!(hits(&session, "alice/fear").is_empty());
+    }
+
+    // -- ratchets -------------------------------------------------------------
+
+    #[test]
+    fn a_check_that_hits_is_recorded_and_saves() {
+        let mut session = session();
+
+        assert_eq!(saves(&mut session, "check bends"), 1);
+        assert_eq!(hits(&session, "bends"), BTreeMap::from([(1, 1)]));
+    }
+
+    #[test]
+    fn a_hit_on_a_used_up_row_is_still_recorded() {
+        let mut session = session();
+        session.command("check bends");
+
+        assert_eq!(saves(&mut session, "check bends"), 1);
+        assert_eq!(hits(&session, "bends"), BTreeMap::from([(1, 2)]));
+    }
+
+    #[test]
+    fn a_check_that_misses_saves_nothing() {
+        // 3 is under level 5, and this check only hits at or over it.
+        let mut session = fresh(Tables {
+            ratchets: BTreeMap::from([("bends".to_string(), ratchet(5))]),
+            ..Tables::default()
+        });
+
+        assert_eq!(saves(&mut session, "check bends"), 0);
+        assert!(hits(&session, "bends").is_empty());
+    }
+
+    #[test]
+    fn checking_a_table_or_drawing_from_a_ratchet_saves_nothing() {
+        let mut session = session();
+
+        for line in ["check rumours", "check artifacts", "draw bends", "check"] {
+            assert_eq!(saves(&mut session, line), 0, "{line:?}");
+        }
+        assert!(hits(&session, "bends").is_empty());
+    }
+
+    #[test]
+    fn pushing_a_ratchet_raises_its_level_and_saves() {
+        let mut session = session();
+
+        assert_eq!(saves(&mut session, "push bends 3"), 1);
+        assert_eq!(level(&session, "bends"), 3);
+    }
+
+    #[test]
+    fn pulling_a_ratchet_stops_at_zero() {
+        let mut session = fresh(Tables {
+            ratchets: BTreeMap::from([("bends".to_string(), ratchet(2))]),
+            ..Tables::default()
+        });
+
+        assert_eq!(saves(&mut session, "pull bends 5"), 1);
+        assert_eq!(level(&session, "bends"), 0);
+    }
+
+    #[test]
+    fn a_dice_amount_moves_by_what_it_rolls() {
+        let mut session = session();
+
+        session.command("push bends 1d10");
+
+        let level = level(&session, "bends");
+        assert!((1..=10).contains(&level), "{level}");
+    }
+
+    #[test]
+    fn a_push_that_cannot_be_done_moves_nothing_and_saves_nothing() {
+        let mut session = session();
+
+        // No amount, an amount that is not dice, one that always rolls below
+        // 0, a name that is not a ratchet, and no name at all.
+        for line in [
+            "push bends",
+            "push bends lots",
+            "push bends 1d5-10",
+            "push rumours 3",
+            "push 3",
+        ] {
+            assert_eq!(saves(&mut session, line), 0, "{line:?}");
+        }
+        assert_eq!(level(&session, "bends"), 0);
+    }
+
+    #[test]
+    fn refilling_a_ratchet_by_name_clears_its_hits() {
+        let mut session = session();
+        session.command("check bends");
+
+        assert_eq!(saves(&mut session, "refill bends"), 1);
+        assert!(hits(&session, "bends").is_empty());
+    }
+
+    #[test]
+    fn a_bare_refill_leaves_ratchets_alone() {
+        let mut session = session();
+        session.command("check bends");
+        session.command("check alice/fear");
+
+        session.command("refill");
+
+        assert_eq!(hits(&session, "bends"), BTreeMap::from([(1, 1)]));
+        assert_eq!(hits(&session, "alice/fear"), BTreeMap::from([(1, 1)]));
+    }
+
+    #[test]
+    fn listing_effects_saves_nothing() {
+        let mut session = session();
+        saves(&mut session, "check bends");
+
+        for line in [
+            "effects bends",
+            "effects alice/fear",
+            "effects rumours",
+            "effects",
+        ] {
+            assert_eq!(saves(&mut session, line), 0, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn resetting_a_ratchet_by_name_goes_back_to_its_file() {
+        let mut session = session();
+        session.command("check bends");
+
+        assert_eq!(saves(&mut session, "reset bends"), 1);
+        assert!(hits(&session, "bends").is_empty());
+    }
+
+    // -- players --------------------------------------------------------------
+
+    #[test]
+    fn a_players_copy_resolves_by_player_and_ratchet() {
+        let mut session = session();
+
+        assert_eq!(
+            resolved(&mut session, "alice/fear").as_deref(),
+            Some("alice/fear")
+        );
+        assert_eq!(resolved(&mut session, "b/f").as_deref(), Some("bob/fear"));
+        assert_eq!(resolved(&mut session, "carol/fear"), None);
+        assert_eq!(resolved(&mut session, "alice/bends"), None);
+    }
+
+    #[test]
+    fn a_ratchet_kept_per_player_needs_the_player_named() {
+        let mut session = session();
+
+        assert_eq!(resolved(&mut session, "fear"), None);
+        assert_eq!(saves(&mut session, "check fear"), 0);
+    }
+
+    #[test]
+    fn checking_one_players_copy_leaves_the_others_alone() {
+        let mut session = session();
+
+        assert_eq!(saves(&mut session, "check alice/fear"), 1);
+
+        assert_eq!(hits(&session, "alice/fear"), BTreeMap::from([(1, 1)]));
+        assert!(hits(&session, "bob/fear").is_empty());
+    }
+
+    #[test]
+    fn pushing_and_pulling_move_one_players_copy() {
+        let mut session = session();
+
+        assert_eq!(saves(&mut session, "push bob/fear 7"), 1);
+        assert_eq!(saves(&mut session, "pull bob/fear 2"), 1);
+
+        assert_eq!(level(&session, "bob/fear"), 5);
+        assert_eq!(level(&session, "alice/fear"), 0);
+    }
+
+    #[test]
+    fn pushing_every_players_copy_moves_each_one() {
+        let mut session = session();
+
+        assert_eq!(saves(&mut session, "push */fear 3"), 1);
+
+        assert_eq!(level(&session, "alice/fear"), 3);
+        assert_eq!(level(&session, "bob/fear"), 3);
+    }
+
+    #[test]
+    fn each_players_copy_gets_a_roll_of_its_own() {
+        let mut session = session();
+
+        // Two rolls of 1d1000000 agree once in a million.
+        session.command("push */fear 1d1000000");
+
+        assert_ne!(level(&session, "alice/fear"), level(&session, "bob/fear"));
+    }
+
+    #[test]
+    fn pulling_every_players_copy_stops_each_at_its_floor() {
+        let mut session = session();
+        session.command("push alice/fear 4");
+
+        assert_eq!(saves(&mut session, "pull */f 9"), 1);
+
+        assert_eq!(level(&session, "alice/fear"), 0);
+        assert_eq!(level(&session, "bob/fear"), 0);
+    }
+
+    #[test]
+    fn a_player_without_the_ratchet_is_left_out() {
+        let mut session = fresh(Tables {
+            players: BTreeMap::from([
+                ("alice".to_string(), player()),
+                ("carol".to_string(), Player::default()),
+            ]),
+            ..Tables::default()
+        });
+
+        assert_eq!(saves(&mut session, "push */fear 2"), 1);
+
+        assert_eq!(level(&session, "alice/fear"), 2);
+        assert!(session.current.players["carol"].ratchets.is_empty());
+    }
+
+    #[test]
+    fn a_crew_push_that_names_no_one_ratchet_saves_nothing() {
+        let fearful = Player {
+            ratchets: BTreeMap::from([
+                ("fear".to_string(), ratchet(0)),
+                ("fever".to_string(), ratchet(0)),
+            ]),
+        };
+        let mut session = fresh(Tables {
+            players: BTreeMap::from([("alice".to_string(), fearful)]),
+            ..Tables::default()
+        });
+
+        // No such ratchet, two that share the prefix, and a roll below 0.
+        for line in ["push */nope 3", "push */fe 3", "push */fear 1d5-10"] {
+            assert_eq!(saves(&mut session, line), 0, "{line:?}");
+        }
+        assert_eq!(level(&session, "alice/fear"), 0);
+    }
+
+    #[test]
+    fn checking_every_players_copy_records_each_hit() {
+        let mut session = session();
+
+        assert_eq!(saves(&mut session, "check */fear"), 1);
+
+        assert_eq!(hits(&session, "alice/fear"), BTreeMap::from([(1, 1)]));
+        assert_eq!(hits(&session, "bob/fear"), BTreeMap::from([(1, 1)]));
+    }
+
+    #[test]
+    fn a_crew_check_that_misses_everyone_saves_nothing() {
+        // Every check rolls 3, under these level 5 copies.
+        let steady = Player {
+            ratchets: BTreeMap::from([("fear".to_string(), ratchet(5))]),
+        };
+        let mut session = fresh(Tables {
+            players: BTreeMap::from([
+                ("alice".to_string(), steady.clone()),
+                ("bob".to_string(), steady),
+            ]),
+            ..Tables::default()
+        });
+
+        assert_eq!(saves(&mut session, "check */fear"), 0);
+        assert!(hits(&session, "alice/fear").is_empty());
+    }
+
+    #[test]
+    fn only_push_pull_and_check_take_every_player() {
+        let mut session = session();
+        saves(&mut session, "check alice/fear");
+
+        for line in ["effects */fear", "refill */fear", "reset */fear"] {
+            assert_eq!(saves(&mut session, line), 0, "{line:?}");
+        }
+        assert_eq!(hits(&session, "alice/fear"), BTreeMap::from([(1, 1)]));
+    }
+
+    #[test]
+    fn resetting_a_players_copy_goes_back_to_its_files() {
+        let mut session = session();
+        session.command("push alice/fear 4");
+        session.command("push bob/fear 4");
+
+        assert_eq!(saves(&mut session, "reset alice/fear"), 1);
+
+        assert_eq!(level(&session, "alice/fear"), 0);
+        assert_eq!(level(&session, "bob/fear"), 4);
     }
 }

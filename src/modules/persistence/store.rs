@@ -186,6 +186,8 @@ mod tests {
             )]),
             bags: BTreeMap::new(),
             tables: BTreeMap::new(),
+            ratchets: BTreeMap::new(),
+            players: BTreeMap::new(),
         }
     }
 
