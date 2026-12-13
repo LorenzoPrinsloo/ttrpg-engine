@@ -1,0 +1,14 @@
+# From the idiomatic Rust handbook, "Empty Vec construction": `Vec::new()` is
+# documented not to allocate, which `vec![]` isn't, and `vec![expr; 0]`
+# still evaluates `expr`. A capacity of 0 says nothing `Vec::new()` doesn't.
+id: empty-vec
+language: rust
+severity: error
+message: write an empty Vec as `Vec::new()`
+note: Or `Vec::with_capacity(n)` when the size can be estimated.
+rule:
+  any:
+    - pattern: vec![]
+    - pattern: vec![$$$ELEMENT; 0]
+    - pattern: Vec::with_capacity(0)
+fix: Vec::new()

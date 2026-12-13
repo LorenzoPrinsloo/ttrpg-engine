@@ -1,0 +1,26 @@
+# From the idiomatic Rust handbook, "Import grouping": std, then third-party
+# crates, then our own (`crate`, `super`, `self`), each in its own block.
+# Stable rustfmt sorts within a block but won't group. This checks the order;
+# it can't see blank lines, but rustfmt sorting two groups into one block
+# almost always puts them out of order, which it does see.
+id: import-groups
+language: rust
+severity: error
+message: imports go std first, then third-party crates, then crate/super/self
+note: |
+  A child module imported without `self::` looks third-party here, which
+  self-for-child-modules fixes.
+utils:
+  std:
+    regex: '^(pub(\([a-z]+\))? )?use (::)?(std|core|alloc)::'
+  local:
+    regex: '^(pub(\([a-z]+\))? )?use (crate|super|self)::'
+rule:
+  kind: use_declaration
+  any:
+    - all:
+        - matches: std
+        - follows: { kind: use_declaration, stopBy: end, not: { matches: std } }
+    - all:
+        - not: { any: [{ matches: std }, { matches: local }] }
+        - follows: { kind: use_declaration, stopBy: end, matches: local }

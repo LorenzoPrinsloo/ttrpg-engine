@@ -1,0 +1,17 @@
+# From the idiomatic Rust handbook, "No-information returns": a call that
+# never returns (`panic!`, `std::process::exit`) gives no value, so it ends
+# with `;` like any statement. Clippy's `semicolon_if_nothing_returned`
+# covers calls returning `()`.
+id: semicolon-after-diverging
+language: rust
+severity: error
+message: end a call that never returns with `;`
+rule:
+  nthChild: { position: 1, reverse: true }
+  inside: { kind: block }
+  any:
+    - kind: macro_invocation
+      regex: ^(std::)?(panic|unreachable|todo|unimplemented)!
+    - pattern: exit($CODE)
+    - pattern: process::exit($CODE)
+    - pattern: std::process::exit($CODE)

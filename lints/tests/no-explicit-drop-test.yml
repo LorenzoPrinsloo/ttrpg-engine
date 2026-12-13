@@ -1,0 +1,9 @@
+id: no-explicit-drop
+valid:
+  - 'fn f() { { let mut writer = BufWriter::new(file); writer.flush()?; } file.sync_all()?; }'
+  - 'fn f() { sent.map(|_| ()) }'
+  - 'fn f() { let dropped = rows.drop_last(); }'
+invalid:
+  - 'fn f() { let mut writer = BufWriter::new(file); writer.flush()?; drop(writer); }'
+  - 'fn f() { std::mem::drop(guard); }'
+  - 'fn f() { sent.map(drop) }'

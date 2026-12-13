@@ -1,0 +1,17 @@
+# From the idiomatic Rust handbook, "Don't import all": variants brought into
+# scope hide both their type and that an enum is being handled at all.
+# Clippy's `enum_glob_use` catches `use Sign::*`; this catches naming them,
+# `use Sign::{Add, Sub}`, too. A path through a CamelCase segment is
+# importing from a type rather than a module.
+id: no-variant-imports
+language: rust
+severity: error
+message: name the enum at each use, or alias it, instead of importing its variants
+note: Write `Sign::Add`, or `use TaskStatus as Ts;` at the top of the function and `Ts::Done`.
+rule:
+  kind: use_declaration
+  # The parent of what is imported, so `use TaskStatus as Ts;` is fine.
+  has:
+    stopBy: end
+    any: [{ kind: scoped_identifier }, { kind: scoped_use_list }]
+    has: { field: path, regex: '(^|::)[A-Z][A-Za-z0-9]*$' }

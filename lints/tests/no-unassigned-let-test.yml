@@ -1,0 +1,7 @@
+id: no-unassigned-let
+valid:
+  - 'fn f(ok: bool) { let message = if ok { "success!" } else { "failed!" }; }'
+  - 'fn f() { let message = loop { break 1; }; }'
+invalid:
+  - 'fn f(ok: bool) { let message; if ok { message = "success!"; } else { message = "failed!"; } }'
+  - 'fn f() { let message: &str; message = "x"; }'

@@ -1,0 +1,19 @@
+# From the idiomatic Rust handbook, "When not to use Self": a trait impl's
+# signatures name its associated types (`Result<Self, Self::Error>`), so they
+# read as the trait's interface. Its body names the concrete types (see
+# concrete-types-in-bodies).
+id: associated-types-in-signatures
+language: rust
+severity: error
+message: name the associated type in the signature, as `Self::Error`
+note: With `type Error = TableError;`, write `-> Result<Self, Self::Error>`, not `-> Result<Self, TableError>`.
+rule:
+  kind: function_item
+  # In order: `$CONCRETE` is captured from the `type` item first. Only the
+  # return type: a parameter of the same type is usually the trait's own
+  # input, as `raw: String` in `TryFrom<String>` with `type Error = String`.
+  all:
+    - inside:
+        kind: declaration_list
+        has: { kind: type_item, has: { field: type, pattern: $CONCRETE } }
+    - has: { field: return_type, stopBy: end, pattern: $CONCRETE }

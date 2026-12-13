@@ -1,0 +1,20 @@
+# From the idiomatic Rust handbook, "Generic type parameter constraints": all
+# bounds in one place, so none is missed. In the angle brackets only while
+# they stay short (30 characters) and there's no `where` clause; otherwise
+# every bound goes in the `where` clause. Clippy's `multiple_bound_locations`
+# catches one parameter bounded in both places; this catches the rest.
+id: where-clause-bounds
+language: rust
+severity: error
+message: move every bound into a `where` clause
+note: |
+  Write `impl<T> Bag<T> where T: Clone + Eq + Hash`, not
+  `impl<T: Clone + Eq + Hash> Bag<T>`.
+rule:
+  kind: type_parameters
+  has:
+    any: [{ kind: type_parameter }, { kind: lifetime_parameter }]
+    has: { field: bounds, kind: trait_bounds }
+  any:
+    - regex: (?s)^.{31,}$
+    - inside: { has: { kind: where_clause } }

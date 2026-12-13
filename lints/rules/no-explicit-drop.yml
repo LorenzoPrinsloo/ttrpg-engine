@@ -1,0 +1,18 @@
+# From the idiomatic Rust handbook, "Avoid explicit drop calls": end a value's
+# life early with a block, which shows where it ends, rather than a `drop` call
+# that is easy to miss among busy lines. In a chain, ignore a value with
+# `|_| ()`, or `.ok()` when it's an error being ignored.
+id: no-explicit-drop
+language: rust
+severity: error
+message: end the value's life with a block instead of `drop`
+note: Write `{ let mut writer = …; writer.flush()?; }`, not `let mut writer = …; writer.flush()?; drop(writer);`.
+rule:
+  any:
+    - pattern: drop($VALUE)
+    - pattern: mem::drop($VALUE)
+    - pattern: std::mem::drop($VALUE)
+    # `.map(drop)`
+    - kind: identifier
+      regex: ^drop$
+      inside: { kind: arguments }

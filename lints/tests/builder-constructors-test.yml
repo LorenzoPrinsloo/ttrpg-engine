@@ -1,0 +1,26 @@
+id: builder-constructors
+valid:
+  - |
+    impl Foo {
+        pub fn builder() -> FooBuilder { FooBuilder { bar: None } }
+    }
+    impl FooBuilder {
+        pub fn bar(mut self, bar: &str) -> Self { self.bar = Some(bar.to_string()); self }
+        pub fn build(self) -> Result<Foo, FooError> { todo!() }
+    }
+  - |
+    #[derive(Debug)]
+    struct FooBuilder { bar: Option<String> }
+invalid:
+  - |
+    impl FooBuilder {
+        pub fn new() -> Self { Self { bar: None } }
+    }
+  - |
+    impl Default for FooBuilder {
+        fn default() -> Self { Self { bar: None } }
+    }
+  - |
+    #[derive(Debug, Default)]
+    #[serde(default)]
+    struct FooBuilder { bar: Option<String> }

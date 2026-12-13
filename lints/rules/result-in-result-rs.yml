@@ -1,0 +1,12 @@
+# From the idiomatic Rust handbook, "Define Error and Result in a standard
+# location": in a binary crate, the `Result` alias is in `src/result.rs`. An
+# associated `type Result` in an impl or trait is a different thing.
+id: result-in-result-rs
+language: rust
+severity: error
+message: define the crate's `Result` alias in src/result.rs
+ignores: ["src/result.rs"]
+rule:
+  kind: type_item
+  has: { field: name, regex: ^Result$ }
+  not: { inside: { stopBy: end, any: [{ kind: impl_item }, { kind: trait_item }] } }

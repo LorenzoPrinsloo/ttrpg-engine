@@ -1,0 +1,11 @@
+id: no-parameter-patterns
+valid:
+  - 'fn new(config: ServerConfig) { let ServerConfig { db_path, working_path } = config; }'
+  - 'impl Bag { fn f(&self, mut count: u32, _: u32) {} }'
+  # Closures, typed or not.
+  - 'fn f() { pairs.map(|(a, b)| a + b); pairs.map(|(a, b): (u32, u32)| a + b); }'
+invalid:
+  - 'fn new(ServerConfig { db_path, working_path }: ServerConfig) {}'
+  - 'fn sum((a, b): (u32, u32)) -> u32 { a + b }'
+  - 'fn first([head, ..]: [u32; 3]) -> u32 { head }'
+  - 'fn wrapped(Meters(value): Meters) -> f64 { value }'

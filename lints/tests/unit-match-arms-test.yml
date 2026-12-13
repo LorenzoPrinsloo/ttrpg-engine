@@ -1,0 +1,5 @@
+id: unit-match-arms
+valid:
+  - 'fn f() { match foo { Foo::A => {} Foo::B => run() } }'
+invalid:
+  - 'fn f() { match foo { Foo::A => (), Foo::B => run() } }'

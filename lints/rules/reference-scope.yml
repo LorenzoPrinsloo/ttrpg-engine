@@ -1,0 +1,28 @@
+# From the idiomatic Rust handbook, "Reference scope": `let foo = &make();`
+# keeps a temporary alive behind a reference, and the one `&` that says the
+# value isn't moved is easy to miss far from where `foo` is used. Store the
+# value, and borrow it where it's needed.
+#
+# The handbook allows `&` only for indexing and slicing. This also allows
+# borrowing an existing place, as `&session.current`: there is no temporary,
+# and the value plainly belongs to something else.
+id: reference-scope
+language: rust
+severity: error
+message: store the value, then borrow it where it's used
+note: Write `let foo = make(); use_it(&foo);`, not `let foo = &make(); use_it(foo);`.
+rule:
+  kind: let_declaration
+  has:
+    field: value
+    kind: reference_expression
+    has:
+      field: value
+      not:
+        any:
+          - kind: identifier
+          - kind: self
+          - kind: field_expression
+          - kind: index_expression
+          - kind: scoped_identifier
+          - kind: unary_expression

@@ -1,0 +1,7 @@
+id: shallow-shadowing
+valid:
+  - 'fn f() { let foo = Some(()); if let Some(foo) = foo { use_it(foo); } }'
+  - 'fn f() { if let Some(foo) = foo { if let Some(bar) = foo.bar { use_it(bar); } } }'
+invalid:
+  - 'fn f() { if let Some(foo) = foo { if let Ok(foo) = foo { use_it(foo); } } }'
+  - 'fn f() { if let Some(foo) = foo { let foo = foo.trim(); use_it(foo); } }'

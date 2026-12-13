@@ -1,0 +1,20 @@
+# From the idiomatic Rust handbook, "Error conversion": convert another crate's
+# error at the call that returns it. A `.map_err` after `.transpose()`,
+# `.and_then(…)` and the like converts an error from somewhere further up the
+# chain, so the reader has to work out which call it came from.
+id: convert-errors-early
+language: rust
+severity: error
+message: convert the error at the call that returns it, not at the end of the chain
+note: Put `.map_err(…)` inside the closure, on the call that can fail.
+rule:
+  pattern: $CHAIN.map_err($$$)
+  has:
+    field: function
+    has:
+      field: value
+      kind: call_expression
+      has:
+        field: function
+        kind: field_expression
+        has: { field: field, regex: ^(transpose|flatten|and_then|or_else)$ }

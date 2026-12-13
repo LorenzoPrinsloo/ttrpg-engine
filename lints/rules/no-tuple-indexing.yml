@@ -1,0 +1,31 @@
+# From the idiomatic Rust handbook, "Avoid numeric tuple-indexing": `.0` and
+# `.1` give up the chance to name what they hold. A newtype's own `impl` is
+# the exception, where `self.0` is the one value it wraps.
+id: no-tuple-indexing
+language: rust
+severity: error
+message: destructure the tuple to name its parts instead of indexing it
+note: |
+  Write `let (ratio, remaining) = entry;`, or `|(encounter, (ratio, _))|` in
+  a closure.
+rule:
+  kind: field_expression
+  has: { field: field, kind: integer_literal }
+  not:
+    # A newtype reaching its one value: `self.0`, or `.0` of another `Self`.
+    all:
+      - has: { field: field, regex: "^0$" }
+      - any:
+          - has: { field: value, kind: self }
+          - all:
+              - inside:
+                  kind: function_item
+                  stopBy: end
+                  has:
+                    field: parameters
+                    has:
+                      kind: parameter
+                      all:
+                        - has: { field: pattern, pattern: $OTHER }
+                        - has: { field: type, regex: "^(&(mut )?)?Self$" }
+              - has: { field: value, pattern: $OTHER }

@@ -436,7 +436,7 @@ fn resolve<'s>(current: &'s mut Tables, name: &str) -> Option<Found<'s>> {
         // Several entries share the prefix, across one list or several. The
         // loader refuses duplicate names, so typing more resolves it.
         _ => {
-            let matched: Vec<&str> = labels(bags, &bag_matches)
+            let matched: Vec<_> = labels(bags, &bag_matches)
                 .chain(labels(tables, &table_matches))
                 .chain(labels(ratchets, &ratchet_matches))
                 .collect();
@@ -454,7 +454,7 @@ fn resolve_crew<'s>(
     players: &'s mut BTreeMap<String, Player>,
     name: &str,
 ) -> Vec<(Label<'s>, &'s mut Ratchet<Encounter>)> {
-    let matched: BTreeSet<&str> = players
+    let matched: BTreeSet<_> = players
         .values()
         .flat_map(|owner| owner.ratchets.keys())
         .map(String::as_str)
@@ -473,7 +473,7 @@ fn resolve_crew<'s>(
         if matched.is_empty() {
             println!("no player has a ratchet called {name:?}, `tables` lists them");
         } else {
-            let listed: Vec<&str> = matched.into_iter().collect();
+            let listed: Vec<_> = matched.into_iter().collect();
             println!("{name:?} matches {}", listed.join(", "));
         }
         return Vec::new();
@@ -511,7 +511,7 @@ fn resolve_in<'s, S>(
             None
         }
         _ => {
-            let matched: Vec<&str> = labels(entries, &matches).collect();
+            let matched: Vec<_> = labels(entries, &matches).collect();
             println!("{name:?} matches {}", matched.join(", "));
             None
         }
@@ -521,7 +521,7 @@ fn resolve_in<'s, S>(
 // Nothing shared is called `name`, but it may be a ratchet each player has
 // their own copy of, which needs the player named.
 fn not_found(players: &BTreeMap<String, Player>, name: &str) {
-    let copies: Vec<String> = players
+    let copies: Vec<_> = players
         .iter()
         .flat_map(|(player, owner)| {
             owner
@@ -578,10 +578,10 @@ fn labels<'s, S>(
         .map(|(_, label)| label.as_str())
 }
 
-fn draw_from<S: Draw<Item = Encounter>>(name: &str, source: &mut S, count: usize) {
+fn draw_from(name: &str, source: &mut impl Draw<Item = Encounter>, count: usize) {
     for _ in 0..count {
         match source.draw() {
-            Some(item) => println!("{}: {}", name.red(), item),
+            Some(item) => println!("{}: {item}", name.red()),
             None => {
                 println!("{name} is empty, `refill {name}` to put it all back");
                 break;
@@ -704,14 +704,14 @@ fn print_effects(ratchet: &Ratchet<Encounter>) {
 }
 
 // One line of `tables`, as `  artifacts    100 left  unique`.
-fn row<S: Draw>(name: &str, source: &S) -> String {
+fn row(name: &str, source: &impl Draw) -> String {
     let measure = if source.exhausts() { "left" } else { "rows" };
     let unique = if source.unique() { "  unique" } else { "" };
 
     format!("  {name:<12}{:>4} {measure}{unique}", source.remaining())
 }
 
-fn refill_one<S: Draw>(name: &str, source: &mut S) {
+fn refill_one(name: &str, source: &mut impl Draw) {
     source.fill();
 
     if source.exhausts() {
@@ -1039,16 +1039,14 @@ mod tests {
             checked.check().unwrap();
             checked
         };
+        let alice = Player {
+            ratchets: BTreeMap::from([("fear".to_string(), checked.clone())]),
+        };
         let current = Tables {
             bags: BTreeMap::from([("loot".to_string(), emptied)]),
             tables: BTreeMap::from([("rumours".to_string(), used)]),
-            ratchets: BTreeMap::from([("bends".to_string(), checked.clone())]),
-            players: BTreeMap::from([(
-                "alice".to_string(),
-                Player {
-                    ratchets: BTreeMap::from([("fear".to_string(), checked)]),
-                },
-            )]),
+            ratchets: BTreeMap::from([("bends".to_string(), checked)]),
+            players: BTreeMap::from([("alice".to_string(), alice)]),
             hashes: BTreeMap::new(),
         };
         let mut session = Session::new(current, original);

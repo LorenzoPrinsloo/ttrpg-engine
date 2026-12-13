@@ -1,0 +1,24 @@
+# From the idiomatic Rust handbook, "Import self explicitly": `foo::Foo` from
+# a child module reads like the crate `foo`, and clashes with it if that
+# crate is ever added. `self::foo::Foo` can only mean the module. It also
+# lets import-groups tell our own paths from third-party ones.
+id: self-for-child-modules
+language: rust
+severity: error
+message: import from a child module through `self::`
+note: Write `pub use self::ratchet::Ratchet;`, not `pub use ratchet::Ratchet;`.
+rule:
+  kind: identifier
+  pattern: $MODULE
+  all:
+    # The first segment of the path: `ratchet` in `ratchet::Ratchet`, not a
+    # segment inside braces, which continues an earlier path.
+    - inside: { any: [ { kind: scoped_identifier }, { kind: scoped_use_list } ], field: path }
+    - inside: { kind: use_declaration, stopBy: end }
+    - not: { inside: { kind: use_list, stopBy: end } }
+    # A module this file declares.
+    - inside:
+        kind: source_file
+        stopBy: end
+        has: { kind: mod_item, has: { field: name, pattern: $MODULE } }
+fix: self::$MODULE

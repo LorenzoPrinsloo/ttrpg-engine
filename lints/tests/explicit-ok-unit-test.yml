@@ -1,0 +1,7 @@
+id: explicit-ok-unit
+valid:
+  - 'fn setup(&self) -> Result<(), Error> { self.setup_bar()?; Ok(()) }'
+  - 'fn setup(&self) -> Result<u32, Error> { self.count() }'
+invalid:
+  - 'fn setup(&self) -> Result<(), Error> { self.setup_bar() }'
+  - 'fn log(&self) -> io::Result<()> { self.transmit().map(drop) }'

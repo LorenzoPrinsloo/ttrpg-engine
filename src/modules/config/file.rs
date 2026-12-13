@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use crate::bags::{Bag, BagError};
 use crate::encounters::Encounter;
 use crate::modules::config::range::RowRange;
-use crate::modules::draw::Draw;
 use crate::modules::ratchets::{
     Check, CheckRow, Payoff, Ratchet, RatchetError, Thresholds, Trigger, Uses,
 };
@@ -25,52 +24,67 @@ impl TryFrom<BagFile> for Bag<Encounter> {
     type Error = BagError;
 
     fn try_from(file: BagFile) -> Result<Self, Self::Error> {
-        let items = file.items.iter().map(|item| {
-            (
-                Encounter::markup(item.text.strip_suffix('\n').unwrap_or(&item.text)),
-                (item.ratio, item.remaining),
-            )
+        let BagFile { unique, items } = file;
+        let entries = items.iter().map(|item| {
+            let encounter = Encounter::markup(item.text.strip_suffix('\n').unwrap_or(&item.text));
+            (encounter, (item.ratio, item.remaining))
         });
 
-        let item_ratios: HashMap<Encounter, f64> = items.clone().map(|(v, r)| (v, r.0)).collect();
+        let item_ratios: HashMap<_, _> = entries
+            .clone()
+            .map(|(encounter, (ratio, _))| (encounter, ratio))
+            .collect();
 
         // The full bag is what a config file gets, and it supplies the count
         // for any entry whose `remaining` is left out.
-        let full = Bag::try_new(item_ratios.clone(), None, file.unique)?;
-        if file.items.iter().all(|item| item.remaining.is_none()) {
+        let full = Self::try_new(item_ratios.clone(), None, unique)?;
+        if items.iter().all(|item| item.remaining.is_none()) {
             return Ok(full);
         }
 
-        let items_remaining: HashMap<Encounter, usize> = items
-            .map(|(v, r)| {
-                let left =
-                    r.1.unwrap_or_else(|| full.items.iter().filter(|e| **e == v).count());
-                (v, left)
+        let items_remaining: HashMap<_, _> = entries
+            .map(|(encounter, (_, remaining))| {
+                let left = remaining.unwrap_or_else(|| {
+                    full.items.iter().filter(|held| **held == encounter).count()
+                });
+                (encounter, left)
             })
             .collect();
 
-        Bag::try_new(item_ratios, Some(items_remaining), file.unique)
+        Self::try_new(item_ratios, Some(items_remaining), unique)
     }
 }
 
 impl From<Bag<Encounter>> for BagFile {
     fn from(bag: Bag<Encounter>) -> Self {
-        let unique = bag.unique();
-        let mut items: Vec<ItemEntry> = bag
-            .distributions
-            .into_iter()
-            .map(|(item, rat)| ItemEntry {
-                ratio: rat,
-                text: item.raw_text.clone(),
-                remaining: Some(bag.items.iter().filter(|e| **e == item).count()),
-            })
-            .collect();
-
+        let Bag {
+            items,
+            distributions,
+            unique,
+        } = bag;
         // HashMap order changes from run to run; sorted, an unchanged bag
         // saves the same file every time.
-        items.sort_by(|a, b| a.text.cmp(&b.text));
+        let entries = {
+            let mut entries: Vec<_> = distributions
+                .into_iter()
+                .map(|(item, ratio)| {
+                    // Counted before the text moves out of the item.
+                    let remaining = Some(items.iter().filter(|held| **held == item).count());
+                    ItemEntry {
+                        ratio,
+                        text: item.raw_text,
+                        remaining,
+                    }
+                })
+                .collect();
+            entries.sort_by(|a, b| a.text.cmp(&b.text));
+            entries
+        };
 
-        Self { unique, items }
+        Self {
+            unique,
+            items: entries,
+        }
     }
 }
 
@@ -88,39 +102,42 @@ impl TryFrom<RowsFile> for Table<Encounter> {
     type Error = TableError;
 
     fn try_from(file: RowsFile) -> Result<Self, Self::Error> {
-        let rows = file
-            .rows
+        let RowsFile { unique, rows } = file;
+        let rows = rows
             .iter()
             .map(|row| {
-                (
-                    row.range.span(),
-                    (
-                        Encounter::markup(row.text.strip_suffix('\n').unwrap_or(&row.text)),
-                        row.used.unwrap_or(false),
-                    ),
-                )
+                let encounter = Encounter::markup(row.text.strip_suffix('\n').unwrap_or(&row.text));
+                let used = row.used.unwrap_or(false);
+                (row.range.span(), (encounter, used))
             })
             .collect();
 
-        Table::try_new(rows, file.unique)
+        Self::try_new(rows, unique)
     }
 }
 
 impl From<Table<Encounter>> for RowsFile {
-    fn from(value: Table<Encounter>) -> Self {
-        let unique = value.unique();
-        let mut rows: Vec<RowEntry> = value
-            .items
-            .into_iter()
-            .map(|(range, item)| RowEntry {
-                range: range.into(),
-                text: item.value.raw_text,
-                used: Some(!item.available),
-            })
-            .collect();
-
+    fn from(table: Table<Encounter>) -> Self {
+        // `max` and `min` follow from the rows, so they aren't saved.
+        let Table {
+            items,
+            max: _,
+            min: _,
+            unique,
+        } = table;
         // In range order, as the table reads in a book.
-        rows.sort_by_key(|row| *row.range.span().start());
+        let rows = {
+            let mut rows: Vec<_> = items
+                .into_iter()
+                .map(|(range, item)| RowEntry {
+                    range: range.into(),
+                    text: item.value.raw_text,
+                    used: Some(!item.available),
+                })
+                .collect();
+            rows.sort_by_key(|row| *row.range.span().start());
+            rows
+        };
 
         Self { unique, rows }
     }
@@ -360,9 +377,12 @@ mod tests {
     use serde::de::DeserializeOwned;
 
     use super::*;
+    use crate::modules::draw::Draw;
 
-    fn parse<T: DeserializeOwned>(source: &str) -> Result<T, figment::Error> {
-        Figment::from(Toml::string(source)).extract()
+    fn parse<T: DeserializeOwned>(source: &str) -> Result<T, Box<figment::Error>> {
+        Figment::from(Toml::string(source))
+            .extract()
+            .map_err(Box::new)
     }
 
     #[test]
@@ -478,12 +498,12 @@ mod tests {
         )
         .unwrap();
 
-        let texts: Vec<String> = BagFile::from(bag)
+        let texts: Vec<_> = BagFile::from(bag)
             .items
             .into_iter()
             .map(|item| item.text)
             .collect();
-        let ranges: Vec<String> = RowsFile::from(table)
+        let ranges: Vec<_> = RowsFile::from(table)
             .rows
             .iter()
             .map(|row| row.range.to_string())
@@ -530,7 +550,7 @@ mod tests {
         let PayoffEntry::Check(CheckEntry { rows, .. }) = saved else {
             panic!("a check came back as thresholds: {saved:?}");
         };
-        let uses: Vec<Option<u32>> = rows
+        let uses: Vec<_> = rows
             .iter()
             .map(|row| row.uses.map(NonZeroU32::get))
             .collect();

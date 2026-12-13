@@ -51,7 +51,8 @@ mod paths;
 mod provider;
 mod range;
 
-pub use error::LoadError;
-pub(crate) use file::{BagFile, PlayerFile, RatchetFile, RatchetStart, RowsFile};
-pub(crate) use loader::hash_key;
-pub use loader::{Tables, load};
+pub use self::error::LoadError;
+pub use self::loader::{Tables, load};
+
+pub(crate) use self::file::{BagFile, PlayerFile, RatchetFile, RatchetStart, RowsFile};
+pub(crate) use self::loader::hash_key;

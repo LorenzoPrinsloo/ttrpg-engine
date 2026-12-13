@@ -1,0 +1,12 @@
+# From the idiomatic Rust handbook, "Avoid unassigned let declarations":
+# `let x;` assigned later hides where its value comes from. Return the value
+# from the `if`, `match` or `loop` that computes it. Clippy's
+# `needless_late_init` catches the cases it can rewrite; this catches all.
+id: no-unassigned-let
+language: rust
+severity: error
+message: give this `let` its value, from the block that computes it
+note: Write `let message = if ok { "success!" } else { "failed!" };`, or `let message = loop { … break value; };`.
+rule:
+  kind: let_declaration
+  not: { has: { field: value, regex: . } }

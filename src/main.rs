@@ -1,8 +1,8 @@
 pub mod modules;
 
-pub use modules::{bags, config, encounters, markup, persistence, shell};
+pub use self::modules::{bags, config, encounters, markup, persistence, shell};
 
-use persistence::{SessionFile, SessionStore};
+use self::persistence::{SessionFile, SessionStore};
 
 // The title, shown when the shell starts. Ends in a newline so a blank line
 // separates it from what was loaded.
@@ -17,7 +17,7 @@ const SPLASH: &str = "\
 ";
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args().skip(1).collect();
 
     let (name, args) = match split_session(args) {
         Ok(split) => split,

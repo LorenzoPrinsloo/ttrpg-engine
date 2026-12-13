@@ -1,0 +1,35 @@
+id: mod-rs-order
+valid:
+  - |
+    pub mod bags;
+    pub(crate) mod track;
+    mod math;
+
+    pub use self::bag::Bag;
+    pub(crate) use self::bag::Weights;
+    use std::fmt;
+
+    #[cfg(test)]
+    mod tests;
+    #[cfg(test)]
+    use self::tests::Fixture;
+invalid:
+  - |
+    mod error;
+    mod loader;
+
+    pub use self::error::LoadError;
+    pub(crate) use self::loader::hash_key;
+    pub use self::loader::{Tables, load};
+  - |
+    mod math;
+    pub mod bags;
+  - |
+    #[cfg(test)]
+    mod tests;
+    mod math;
+  - |
+    #[cfg(test)]
+    use self::tests::Fixture;
+    #[cfg(test)]
+    mod tests;

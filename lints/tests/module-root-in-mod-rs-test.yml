@@ -1,0 +1,13 @@
+id: module-root-in-mod-rs
+valid:
+  # Tests inline, in the same file.
+  - |
+    fn draw() {}
+    #[cfg(test)]
+    mod tests {
+        fn helper() {}
+    }
+invalid:
+  - |
+    pub mod bags;
+    pub mod config;

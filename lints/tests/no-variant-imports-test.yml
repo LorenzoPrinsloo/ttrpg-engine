@@ -1,0 +1,10 @@
+id: no-variant-imports
+valid:
+  - use std::fmt::Display;
+  - use std::io::{self, BufRead};
+  - 'fn f() { use TaskStatus as Ts; }'
+invalid:
+  - use Sign::{Add, Sub};
+  - use another_crate::SomeEnum::Variant1;
+  - use crate::ratchets::Trigger::{AtOrOver, AtOrUnder};
+  - 'fn f() { use Sign::Add as Plus; }'

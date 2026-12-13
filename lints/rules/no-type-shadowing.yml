@@ -1,0 +1,25 @@
+# From the idiomatic Rust handbook, "Shadowing": never shadow a type. A
+# generic parameter named like a type, as `impl<Encounter> Bag<Encounter>`,
+# quietly replaces the real `Encounter` in its scope. CLAUDE.md names generic
+# parameters with single letters, so they can't. Types the prelude already
+# names stay unshadowed too; the handbook allows a crate's own `Result`
+# alias, so that one is left out.
+id: no-type-shadowing
+language: rust
+severity: error
+message: this name shadows a type
+note: Name a generic parameter with a single letter (`T`), and don't reuse a prelude type's name.
+rule:
+  any:
+    - kind: type_identifier
+      regex: ^.{2,}$
+      inside: { kind: type_parameter, field: name }
+    - kind: type_identifier
+      regex: ^(Option|Some|None|Ok|Err|Vec|String|Box|ToString|ToOwned|Iterator|IntoIterator|Default|Clone|Copy|Send|Sync|Sized|Drop|From|Into|TryFrom|TryInto|PartialEq|Eq|PartialOrd|Ord|AsRef|AsMut|Fn|FnMut|FnOnce)$
+      inside:
+        field: name
+        any:
+          - kind: struct_item
+          - kind: enum_item
+          - kind: type_item
+          - kind: trait_item

@@ -1,3 +1,3 @@
 mod table;
 
-pub use table::{Table, TableError};
+pub use self::table::{Table, TableError};

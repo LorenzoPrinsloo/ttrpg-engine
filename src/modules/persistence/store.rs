@@ -85,13 +85,18 @@ impl SessionStore {
         // and no longer atomic.
         let mut file = NamedTempFile::new_in(&self.dir).map_err(io)?;
 
-        let mut writer = BufWriter::new(file.as_file_mut());
-        serde_json::to_writer_pretty(&mut writer, session).map_err(|error| StoreError::Json {
-            path: path.clone(),
-            error,
-        })?;
-        writer.flush().map_err(io)?;
-        drop(writer);
+        // The writer borrows the file, so it has to be done with before the
+        // file is synced.
+        {
+            let mut writer = BufWriter::new(file.as_file_mut());
+            serde_json::to_writer_pretty(&mut writer, session).map_err(|error| {
+                StoreError::Json {
+                    path: path.clone(),
+                    error,
+                }
+            })?;
+            writer.flush().map_err(io)?;
+        }
 
         file.as_file().sync_all().map_err(io)?;
         file.persist(&path).map_err(|failed| io(failed.error))?;
@@ -178,12 +183,11 @@ mod tests {
     use super::*;
 
     fn session(version: u32) -> SessionFile {
+        let key = "bags/artifacts.toml".to_string();
+        let config_hashes = BTreeMap::from([(key, "abc123".to_string())]);
         SessionFile {
             version,
-            config_hashes: BTreeMap::from([(
-                "bags/artifacts.toml".to_string(),
-                "abc123".to_string(),
-            )]),
+            config_hashes,
             bags: BTreeMap::new(),
             tables: BTreeMap::new(),
             ratchets: BTreeMap::new(),

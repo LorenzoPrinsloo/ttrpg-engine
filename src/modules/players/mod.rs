@@ -1,3 +1,3 @@
 mod player;
 
-pub use player::{Player, PlayerError};
+pub use self::player::{Player, PlayerError};

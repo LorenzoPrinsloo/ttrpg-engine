@@ -1,0 +1,7 @@
+id: no-prelude-imports
+valid:
+  - use rand::RngExt;
+  - mod tests { use super::*; }
+invalid:
+  - use rand::prelude::*;
+  - use some_crate::{prelude::*, Other};

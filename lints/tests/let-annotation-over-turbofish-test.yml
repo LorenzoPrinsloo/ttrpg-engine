@@ -1,0 +1,7 @@
+id: let-annotation-over-turbofish
+valid:
+  - 'fn f() { let names: Vec<_> = rows.iter().map(name).collect(); }'
+  - 'fn f() { let ratchets = entries.into_iter().map(build).collect::<Result<_, _>>()?; }'
+invalid:
+  - 'fn f() { let names = rows.iter().map(name).collect::<Vec<_>>(); }'
+  - 'fn f() { let level = text.parse::<u32>(); }'

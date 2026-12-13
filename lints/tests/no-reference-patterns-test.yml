@@ -1,0 +1,13 @@
+id: no-reference-patterns
+valid:
+  - 'fn f() { rolls.filter(|roll| rows.at(*roll).is_none()); }'
+  - 'fn f() { steps.range(..=level).map(|(_, item)| item); }'
+  # A reference made, not matched.
+  - 'fn f() { let total = &amount; }'
+  - 'fn check(&self, roll: &u32) {}'
+invalid:
+  - 'fn f() { values.iter().map(|&x| x); }'
+  - 'fn f() { steps.iter().filter(|&(&step, _)| level >= step); }'
+  - 'fn f() { remaining.iter().flat_map(|(item, &count)| repeat_n(item, count)); }'
+  - 'fn f() { for &x in values {} }'
+  - 'fn f() { if let Some(&x) = values.first() {} }'

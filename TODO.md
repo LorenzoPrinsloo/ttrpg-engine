@@ -60,5 +60,5 @@ Each player keeps their own copies of ratchets, named `alice/bends` at the promp
 - [ ] `Bag::try_new` and `Table::try_new` take `unique: bool`; an enum would read better at call sites.
 - [x] `shell::Session::new` panics on duplicate names, which come from the config. This should be a `LoadError`.
 - [ ] `StoreError::Io` and `StoreError::Json` name their inner error `error` rather than `source`.
-- [ ] Clippy: `result_large_err` from `figment::Error` in `LoadError`, a `to_vec` suggestion in `Table::find_overlap`, and two needless borrows in `config/file.rs`.
-- [ ] `src/modules.rs` sits beside `src/modules/` instead of being `src/modules/mod.rs`.
+- [x] Clippy: `result_large_err` from `figment::Error` in `LoadError`, a `to_vec` suggestion in `Table::find_overlap`, and two needless borrows in `config/file.rs`.
+- [x] `src/modules.rs` sits beside `src/modules/` instead of being `src/modules/mod.rs`.

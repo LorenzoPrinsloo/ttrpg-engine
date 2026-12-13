@@ -1,0 +1,6 @@
+id: result-in-result-rs
+valid:
+  - 'fn f() -> io::Result<()> { Ok(()) }'
+  - 'impl Responder for MyType { type Result = u32; }'
+invalid:
+  - 'pub type Result<T> = std::result::Result<T, Error>;'

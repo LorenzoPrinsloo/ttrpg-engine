@@ -9,8 +9,11 @@ named session.
 
 ```sh
 cargo test                       # unit tests + tests/ (end-to-end, runs the binary)
-cargo clippy --all-targets       # must be clean for code you touch
+cargo clippy --all-targets       # must be clean; CI denies warnings
+ast-grep scan                    # house rules clippy can't check (lints/rules/)
+ast-grep test                    # the rules' own tests (lints/tests/)
 cargo fmt                        # the tree is rustfmt-clean; keep it that way
+make fix                         # build, apply clippy/cargo/ast-grep fixes, fmt; review with git diff
 cargo run -- [--session NAME] [command...]
 ```
 
@@ -55,7 +58,12 @@ New code should also be locally consistent with the code around it.
 
 ### Gate
 
-- `cargo test` passes and `cargo clippy --all-targets` adds no warnings.
+- `cargo test` passes, `cargo clippy --all-targets` has no warnings and
+  `ast-grep scan` finds nothing. Several rules below are enforced as lints in
+  `Cargo.toml`'s `[lints]` table (and `clippy.toml`); the rest that a tool can check are
+  ast-grep rules in `lints/rules/`, each with tests in `lints/tests/`.
+  Where a rule is wrong for one line, put `// ast-grep-ignore: <rule-id>`
+  above it with the reason, as `#[expect]` would carry one.
 - Don't put `#![deny(warnings)]` in the source. Deny specific lints by name if needed.
 
 ### Formatting
@@ -70,7 +78,8 @@ New code should also be locally consistent with the code around it.
 
 ### Naming
 
-- Follow RFC 430 casing. Don't abbreviate unless the abbreviation is standard,
+- Follow RFC 430 casing, which treats an acronym as one word (`HttpResponse`, not
+  `HTTPResponse`). Don't abbreviate unless the abbreviation is standard,
   don't put types in names (`needle`, not `needle_str`), and use one name per concept.
 - Use UK spelling (`colour`, `rumours`, `initialise`), matching the shipped tables.
 - Getters have no `get_` prefix. Conversions are `as_`/`to_`/`into_`. Iterator methods are
@@ -84,8 +93,13 @@ New code should also be locally consistent with the code around it.
 
 ### Imports and modules
 
-- No glob imports, apart from `use super::*` in a `#[cfg(test)]` module.
-  Don't glob-import enum variants. Alias a long enum instead (`use SomeEnum as Se;`).
+- No glob imports, apart from `use super::*` in a `#[cfg(test)]` module. That
+  includes preludes.
+- Don't import enum variants, by glob or by name: write `Sign::Add`, or
+  `Self::AtOrOver` inside the enum's own `impl`. Alias a long enum instead, at
+  the top of the function that needs it (`use SomeEnum as Se;`).
+- Import from a child module through `self::`: `pub use self::ratchet::Ratchet;`.
+  It can't clash with a crate of the same name, and it marks the path as ours.
 - Group imports in three blocks separated by blank lines: `std` first, then third-party
   crates, then `crate`/`super`/`self`. Stable rustfmt sorts within a block but
   won't split the blocks, so place them by hand. Merge each path up to its last level and
@@ -94,7 +108,8 @@ New code should also be locally consistent with the code around it.
   `pub use`, `pub(crate) use`, `use`. Put `#[cfg]` items last.
   New multi-file modules use `foo/mod.rs`.
 - Default to `pub(crate)`. Make something `pub` only when `main.rs` or
-  `tests/` needs it.
+  `tests/` needs it. No other crate depends on a `pub` item, so clippy lints it
+  like any other (`avoid-breaking-exported-api = false`).
 
 ### Types and API shape
 
@@ -123,31 +138,47 @@ New code should also be locally consistent with the code around it.
 ### Code
 
 - Use `Self` in signatures and for constructing `Self`. Build other types by their
-  concrete name.
+  concrete name. In a trait impl, signatures name the associated types
+  (`-> Option<Self::Item>`) and bodies build the concrete ones (`TableError::Empty`,
+  never `Self::Error::Empty`).
 - Struct literals: use field-init shorthand from same-named `let`s, and fill fields in
-  declaration order. If some fields need computing, compute them all in `let`s
-  first.
+  declaration order. Fill a struct all from variables or all by computation: when
+  some fields need computing beside variables, compute them in `let`s first, in
+  field order. A cheap conversion (`path.clone()`, `name.into()`, `Some(x)`) or a
+  constant (`None`, `BTreeMap::new()`) can stay in either kind.
+- Keep a tuple on one line. If rustfmt breaks it, build its parts in `let`s first.
 - Don't leave `let x;` uninitialised. Use `let x = if … { } else { };` or a `loop` with `break value`.
 - Keep `let mut` in a narrow scope:
   `let data = { let mut data = load(); data.sort(); data };`.
   Prefer iterator chains to counter loops.
 - Shadowing: at most one level in nested scopes. A type-changing shadow at most
   once per variable. Never shadow a type name.
+- Don't start a `let` with `&` except to index or slice (`&rows[1..]`) or to
+  borrow a value something else owns (`&session.current`). Store a computed
+  value, and borrow it where it's used: `let foo = make(); use_it(&foo);`.
 - Annotate types only where the compiler needs it, in this order of preference:
   `let v: Vec<_> = …`, then turbofish, then fully qualified syntax.
 - Put all generic bounds in one place. Use `where` if any bound needs it, or if the
-  angle brackets get longer than about 30 characters. Use `impl Trait` for a single-use parameter.
+  angle brackets get longer than 30 characters. Use `impl Trait` for a single-use parameter
+  (`source: &mut impl Draw`), except in a trait impl, which repeats the trait's signature.
 - Don't call a method on an expression ending in `}`. Bind it to a name first.
-- Format strings use inline arguments: `format!("{path}: {error}")`.
+- Format strings use inline arguments: `format!("{path}: {error}")`. Inline
+  every argument that can be, even beside one that can't:
+  `println!("{}: {item}", name.red())`.
 - Use `.collect()`, not `Vec::from_iter`. Use `Vec::new()` or `Vec::with_capacity(n)`,
   not `vec![]`, for an empty vector.
 - Avoid `.0`/`.1` on tuples; destructure them. This is fine inside a newtype's own `impl`.
+- Don't pattern-match references: `.filter(|roll| rows.at(*roll).is_none())`, not
+  `.filter(|&roll| …)`. A `.map` that only copies is `.copied()`.
 - Don't pattern-match in `fn` parameters (closures are exempt). Unpack on the first line of the body.
   Inside the crate, destructure exhaustively (`let Self { a, b, c: _ } = self;`) where
   a new field should force a revisit.
-- End `()`-returning statements with `;`. Empty match arms are `=> {}`. Use a tail expression
-  rather than `return` at the end of a function (clippy `needless_return`).
-- Prefer a scope to `drop(x)`.
+- End `()`-returning statements with `;`, and calls that never return (`panic!`,
+  `process::exit`) too. Empty match arms are `=> {}`. Use a tail expression
+  rather than `return` at the end of a function (clippy `needless_return`). A
+  function returning `Result<()>` ends `call()?; Ok(())`, not `call()`.
+- Prefer a scope to `drop(x)`. In a chain, ignore a value with `|_| ()`, not
+  `.map(drop)`, or with `.ok()` when it's an error.
 - Don't add `.clone()` just to satisfy the borrow checker. A clone should be deliberate and
   cheap enough not to matter.
 
@@ -155,7 +186,9 @@ New code should also be locally consistent with the code around it.
 
 - Each module has its own error enum (`LoadError`, `StoreError`, `BagError`,
   `TableError`) with hand-written `Display` and `std::error::Error`. There is no
-  `thiserror`. Don't add it, or any other dependency, without asking.
+  `thiserror`. Don't add it, or any other dependency, without asking. A
+  crate-wide `Error` or `Result`, if one is ever added, goes in `src/error.rs`
+  and `src/result.rs`.
 - Error messages:
   - Write them for the person running the program.
   - Start lowercase.
@@ -196,9 +229,6 @@ New code should also be locally consistent with the code around it.
 ### Known deviations in existing code
 
 Fix these in code you are already changing. Don't sweep them up in an unrelated change:
-- `src/modules.rs` sits beside `src/modules/` (the guides prefer `mod.rs`).
-- Clippy: `result_large_err` from `figment::Error` in `LoadError`, plus a few
-  minor lints.
 - `Bag::try_new` / `Table::try_new` take a `unique: bool`. An enum would read
   better at call sites.
 - `StoreError::Io`/`Json` name their inner error `error` rather than `source`.

@@ -1,0 +1,9 @@
+id: no-type-shadowing
+valid:
+  - 'impl<T: Clone> Bag<T> {}'
+  - 'type Result<T> = std::result::Result<T, Error>;'
+  - 'struct Tables { bags: Vec<Bag> }'
+invalid:
+  - 'impl<Encounter> Bag<Encounter> {}'
+  - 'fn draw<Item: Clone>(item: Item) {}'
+  - 'struct Option { value: u32 }'

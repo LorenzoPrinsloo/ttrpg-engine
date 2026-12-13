@@ -1,0 +1,7 @@
+id: use-at-top-of-fn
+valid:
+  - 'fn f(status: TaskStatus) { use TaskStatus as Ts; match status { Ts::Done => {} } }'
+  - 'fn f() { use std::fmt::Write as _; // for write!
+              use TaskStatus as Ts; }'
+invalid:
+  - 'fn f(status: TaskStatus) { let done = 1; use TaskStatus as Ts; }'

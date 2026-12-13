@@ -203,8 +203,10 @@ python3 docs/charts/generate.py
 
 ```sh
 cargo test                 # unit tests, property tests and end-to-end tests of the binary
-cargo clippy --all-targets
+cargo clippy --all-targets # with the extra lints in Cargo.toml's [lints] table
 cargo fmt --check
+ast-grep scan              # house rules clippy can't check, in lints/rules/ (brew install ast-grep)
+make fix                   # apply clippy's, cargo's and ast-grep's automatic fixes, then rustfmt
 ```
 
 Besides unit and end-to-end tests, [proptest](https://proptest-rs.github.io/proptest/) property tests check the randomness, among other things:

@@ -1,0 +1,27 @@
+id: import-groups
+valid:
+  - |
+    use std::path::PathBuf;
+
+    use camino::Utf8PathBuf;
+    use tokio::runtime::Runtime;
+
+    use crate::{Error, Result};
+  - |
+    mod tests {
+        use std::collections::HashSet;
+
+        use proptest::proptest;
+
+        use super::*;
+    }
+invalid:
+  # The handbook's example, as rustfmt sorts it in a single block.
+  - |
+    use camino::Utf8PathBuf;
+    use crate::{Error, Result};
+    use std::path::PathBuf;
+  - |
+    use crate::Error;
+
+    use tokio::runtime::Runtime;

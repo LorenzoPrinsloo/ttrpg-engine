@@ -1,0 +1,19 @@
+# From the idiomatic Rust handbook, "No-information returns": a function
+# returning `Result<()>` that ends in another such call ends with `?` and an
+# explicit `Ok(())`, saying it returns nothing on success and that the call
+# is there for its side-effects.
+id: explicit-ok-unit
+language: rust
+severity: error
+message: end with `call()?;` and an explicit `Ok(())`
+note: Write `self.setup_bar()?; Ok(())`, not `self.setup_bar()`.
+rule:
+  kind: function_item
+  all:
+    - has: { field: return_type, regex: 'Result<\(\)' }
+    - has:
+        field: body
+        has:
+          nthChild: { position: 1, reverse: true }
+          kind: call_expression
+          not: { pattern: Ok(()) }

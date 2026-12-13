@@ -2,6 +2,6 @@ mod dice;
 mod die;
 mod encounter;
 
-pub use dice::Dice;
-pub use die::Die;
-pub use encounter::Encounter;
+pub use self::dice::Dice;
+pub use self::die::Die;
+pub use self::encounter::Encounter;

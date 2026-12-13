@@ -1,0 +1,20 @@
+id: self-for-child-modules
+valid:
+  - |
+    mod ratchet;
+    pub use self::ratchet::{Ratchet, Trigger};
+  # Not a module this file declares.
+  - |
+    mod ratchet;
+    use serde::Deserialize;
+  # Inside braces, the path continues `crate::`.
+  - |
+    mod config;
+    use crate::{config::Tables};
+invalid:
+  - |
+    mod ratchet;
+    pub use ratchet::{Ratchet, Trigger};
+  - |
+    mod render;
+    pub(crate) use render::render_nodes_unrolled;

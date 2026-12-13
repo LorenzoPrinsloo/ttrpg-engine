@@ -14,3 +14,24 @@ dirs = "7.0.0"
 
 [dev-dependencies]
 proptest = "1.12.0"
+
+# CLAUDE.md's Rust rules, where a lint can check them. CI denies warnings, so
+# these fail the build there.
+[lints.rust]
+missing_debug_implementations = "warn"   # every type has a non-empty Debug
+elided_lifetimes_in_paths = "warn"       # `Found<'_>`, never a bare `Found` hiding a lifetime
+
+[lints.clippy]
+use_self = "warn"                         # `Self` in signatures and constructors
+semicolon_if_nothing_returned = "warn"    # end ()-returning statements with `;`
+inconsistent_struct_constructor = "warn"  # struct literals in declaration order
+uninlined_format_args = "warn"            # format!("{path}"), not format!("{}", path)
+wildcard_imports = "warn"                 # no glob imports (tests' `use super::*` is fine)
+enum_glob_use = "warn"                    # no glob-imported enum variants
+from_iter_instead_of_collect = "warn"     # .collect(), not Vec::from_iter
+allow_attributes = "warn"                 # #[expect], which flags itself once unneeded
+redundant_clone = "warn"                  # a clone is deliberate
+implicit_clone = "warn"
+needless_pass_by_value = "warn"           # take borrowed types as arguments
+elidable_lifetime_names = "warn"          # `impl Found<'_>`, not `impl<'a> Found<'a>`
+redundant_type_annotations = "warn"       # annotate only what the compiler needs

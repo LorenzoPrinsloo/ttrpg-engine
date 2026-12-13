@@ -1,0 +1,20 @@
+id: short-tuples
+valid:
+  - 'fn f() { (key, value) }'
+  - |
+    fn f() {
+        let key = some_long_computation()?.something_else().another_thing();
+        let value = some_other_long_computation().chained_with_something_else()?;
+        (key, value)
+    }
+invalid:
+  - |
+    fn f() {
+        (
+            some_long_computation()?
+                .something_else()
+                .another_thing(),
+            some_other_long_computation()
+                .chained_with_something_else()?,
+        )
+    }

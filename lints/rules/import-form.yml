@@ -1,0 +1,46 @@
+# From the idiomatic Rust handbook, "Import form": merge a path up to its last
+# level and brace only that level, so `use a::b::{C, D};`, never one line per
+# item and never a path inside braces. rustfmt's unstable
+# `imports_granularity = "Module"` is the same rule.
+id: import-form
+language: rust
+severity: error
+message: merge imports up to the last level, and brace only that level
+note: Write `use std::io::{self, BufRead, Write};`, not one `use` per item or `use std::{io::Write, fmt}`.
+rule:
+  kind: use_declaration
+  any:
+    # A path inside braces.
+    - has:
+        stopBy: end
+        kind: use_list
+        has: { any: [{ kind: scoped_identifier }, { kind: scoped_use_list }] }
+    # A second import from the same parent, with the same visibility.
+    - all:
+        - has:
+            field: argument
+            any: [{ kind: scoped_identifier }, { kind: scoped_use_list }]
+            has: { field: path, pattern: $PARENT }
+        - any:
+            - all:
+                - has: { kind: visibility_modifier, pattern: $VISIBILITY }
+                - follows:
+                    kind: use_declaration
+                    stopBy: end
+                    all:
+                      - has: { kind: visibility_modifier, pattern: $VISIBILITY }
+                      - has:
+                          field: argument
+                          any: [{ kind: scoped_identifier }, { kind: scoped_use_list }]
+                          has: { field: path, pattern: $PARENT }
+            - all:
+                - not: { has: { kind: visibility_modifier } }
+                - follows:
+                    kind: use_declaration
+                    stopBy: end
+                    all:
+                      - not: { has: { kind: visibility_modifier } }
+                      - has:
+                          field: argument
+                          any: [{ kind: scoped_identifier }, { kind: scoped_use_list }]
+                          has: { field: path, pattern: $PARENT }

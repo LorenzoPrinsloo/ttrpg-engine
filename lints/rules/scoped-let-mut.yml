@@ -1,0 +1,31 @@
+# From the idiomatic Rust handbook, "Avoid loosely-scoped let mut": a value
+# that is mutable only while it's being built is built in a block, so later
+# code can't mutate it by mistake.
+#
+# Whether a value is still mutated later takes types to know, so this only
+# catches the clearest case: a `let mut` finished by sorting or trimming it in
+# place (`sort_by`, `dedup`, `retain`, …) and then used, outside that block.
+id: scoped-let-mut
+language: rust
+severity: error
+message: build this in a block, so it can't be mutated once it's built
+note: |
+  Write `let rows = { let mut rows = …; rows.sort_by_key(…); rows };`, with
+  the same name inside and out.
+rule:
+  kind: let_declaration
+  all:
+    - has: { kind: mutable_specifier }
+    - has: { field: pattern, pattern: $NAME }
+    - precedes:
+        stopBy: end
+        kind: expression_statement
+        has: { kind: call_expression, pattern: $NAME.$METHOD($$$) }
+    # Already the scoped form: a block that ends with the value.
+    - not:
+        inside:
+          kind: block
+          has: { kind: identifier, pattern: $NAME, nthChild: { position: 1, reverse: true } }
+constraints:
+  METHOD:
+    regex: ^(sort|sort_by|sort_by_key|sort_by_cached_key|sort_unstable|sort_unstable_by|sort_unstable_by_key|dedup|dedup_by|dedup_by_key|reverse|retain|truncate)$

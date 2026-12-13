@@ -8,7 +8,7 @@ use crate::bags::math::greatest_common_denominator;
 use crate::modules::config::BagFile;
 use crate::modules::draw::Draw;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(
     try_from = "BagFile",
     into = "BagFile",
@@ -22,7 +22,7 @@ pub struct Bag<T> {
     pub(crate) items: Vec<T>,
     pub(crate) distributions: HashMap<T, f64>,
     // are items in this bag unique (Have only 1 available and should remove the chance of finding one when one is discovered)
-    unique: bool,
+    pub(crate) unique: bool,
 }
 
 // Why a bag could not be built. Carries no entry position: the ratios come
@@ -51,7 +51,10 @@ impl std::fmt::Display for BagError {
 
 impl std::error::Error for BagError {}
 
-impl<T: Clone + Eq + std::hash::Hash> Bag<T> {
+impl<T> Bag<T>
+where
+    T: Clone + Eq + std::hash::Hash,
+{
     // Fails rather than panics, because these ratios come from a file the
     // user edits by hand.
     pub(crate) fn try_new(
@@ -86,12 +89,12 @@ impl<T: Clone + Eq + std::hash::Hash> Bag<T> {
     fn load_items_from_remaining(remaining: &HashMap<T, usize>) -> Vec<T> {
         remaining
             .iter()
-            .flat_map(|(t, &v)| std::iter::repeat_n(t.clone(), v))
+            .flat_map(|(item, count)| std::iter::repeat_n(item.clone(), *count))
             .collect()
     }
 
     fn starting_items(distributions: &HashMap<T, f64>) -> Vec<T> {
-        let parts: Vec<(&T, u32)> = distributions
+        let parts: Vec<_> = distributions
             .iter()
             .map(|(v, ratio)| {
                 assert!(
@@ -117,10 +120,13 @@ impl<T: Clone + Eq + std::hash::Hash> Bag<T> {
     }
 }
 
-impl<T: Clone + Eq + std::hash::Hash> Draw for Bag<T> {
+impl<T> Draw for Bag<T>
+where
+    T: Clone + Eq + std::hash::Hash,
+{
     type Item = T;
 
-    fn draw(&mut self) -> Option<T> {
+    fn draw(&mut self) -> Option<Self::Item> {
         if self.items.is_empty() {
             return None;
         }
@@ -162,8 +168,8 @@ mod tests {
 
     use super::*;
 
-    fn copies<T: Eq>(bag: &Bag<T>, item: T) -> usize {
-        bag.items.iter().filter(|held| **held == item).count()
+    fn copies<T: Eq>(bag: &Bag<T>, item: &T) -> usize {
+        bag.items.iter().filter(|held| *held == item).count()
     }
 
     #[test]
@@ -195,9 +201,9 @@ mod tests {
         .unwrap();
 
         // 50:30:20 reduces to 5:3:2.
-        assert_eq!(copies(&bag, "common"), 5);
-        assert_eq!(copies(&bag, "uncommon"), 3);
-        assert_eq!(copies(&bag, "rare"), 2);
+        assert_eq!(copies(&bag, &"common"), 5);
+        assert_eq!(copies(&bag, &"uncommon"), 3);
+        assert_eq!(copies(&bag, &"rare"), 2);
     }
 
     #[test]
@@ -209,8 +215,8 @@ mod tests {
         )
         .unwrap();
 
-        assert!(copies(&bag, "common") > copies(&bag, "uncommon"));
-        assert!(copies(&bag, "uncommon") > copies(&bag, "rare"));
+        assert!(copies(&bag, &"common") > copies(&bag, &"uncommon"));
+        assert!(copies(&bag, &"uncommon") > copies(&bag, &"rare"));
     }
 
     // Splits 100 hundredths into between one and eight parts, so the ratios
@@ -218,9 +224,9 @@ mod tests {
     fn parts_of_a_hundred() -> impl Strategy<Value = Vec<u32>> {
         vec(1..=40_u32, 1..=8).prop_filter_map("needs room for every part", |weights| {
             let total: u32 = weights.iter().sum();
-            let parts: Vec<u32> = weights.iter().map(|weight| weight * 100 / total).collect();
+            let parts: Vec<_> = weights.iter().map(|weight| weight * 100 / total).collect();
             let short = 100 - parts.iter().sum::<u32>();
-            let parts: Vec<u32> = parts
+            let parts: Vec<_> = parts
                 .iter()
                 .enumerate()
                 .map(|(i, part)| if i == 0 { part + short } else { *part })
@@ -250,7 +256,7 @@ mod tests {
             let total = bag.remaining();
 
             for (i, part) in parts.iter().enumerate() {
-                let held = copies(&bag, format!("item {i}"));
+                let held = copies(&bag, &format!("item {i}"));
                 prop_assert_eq!(held * 100, *part as usize * total, "item {} of {:?}", i, parts);
             }
         }

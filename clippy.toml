@@ -1,0 +1,19 @@
+# Struct literals fill their fields in declaration order (CLAUDE.md), whether
+# or not they use the shorthand. By default clippy checks only all-shorthand
+# literals.
+check-inconsistent-struct-field-initializers = true
+
+# This is a binary: its `pub` items are `pub` for `main.rs` and `tests/`, and
+# no other crate depends on them. By default clippy treats them as a public API
+# it mustn't break, and skips lints such as `wrong_self_convention` and
+# `upper_case_acronyms` on them.
+avoid-breaking-exported-api = false
+
+# RFC 430 casing treats an acronym as one word (CLAUDE.md): `HttpResponse`, not
+# `HTTPResponse`. By default clippy flags only names that are all capitals.
+upper-case-acronyms-aggressive = true
+
+# Format strings inline every argument that can be (CLAUDE.md), even beside one
+# that can't: `format!("{}: {item}", name.red())`. By default clippy lets the
+# whole string off when any argument can't be inlined.
+allow-mixed-uninlined-format-args = false

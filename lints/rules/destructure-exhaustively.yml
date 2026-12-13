@@ -1,0 +1,36 @@
+# From the idiomatic Rust handbook, "Exhaustively match to draw attention". A
+# conversion or comparison that reads fields one at a time still compiles
+# when a field is added, and quietly leaves it out. Destructured, the new
+# field is a compile error until someone decides what to do with it.
+id: destructure-exhaustively
+language: rust
+severity: error
+message: destructure this exhaustively instead of reading its fields one at a time
+note: |
+  Write `let BagFile { unique, items } = file;`, naming a field you leave out
+  as `field: _`, so a new field won't compile until it has been considered.
+rule:
+  kind: field_expression
+  # `.0` is for no-tuple-indexing.
+  has: { field: field, kind: field_identifier }
+  # `bag.unique()` is a method call, which a new field can't break.
+  not:
+    inside: { kind: call_expression, field: function }
+  any:
+    - has: { field: value, kind: self }
+    # A field of one of the function's own parameters, not of a closure's.
+    - all:
+        - inside:
+            kind: function_item
+            stopBy: end
+            has:
+              field: parameters
+              has:
+                kind: parameter
+                has: { field: pattern, kind: identifier, pattern: $PARAM }
+        - has: { field: value, pattern: $PARAM }
+  # Where every field has to be accounted for.
+  inside:
+    kind: impl_item
+    stopBy: end
+    has: { field: trait, regex: "^(From|TryFrom|PartialEq|PartialOrd|Ord|Hash)\\b" }

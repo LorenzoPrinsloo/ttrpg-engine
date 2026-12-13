@@ -1,0 +1,22 @@
+# From the idiomatic Rust handbook, "Pattern-matched parameters": unpacking in
+# the signature puts an implementation detail where callers read. Closures
+# are exempt, being small, local and inferred. A `&x` parameter is
+# no-reference-patterns' to report.
+id: no-parameter-patterns
+language: rust
+severity: error
+message: name the parameter, and unpack it on the first line of the body
+note: |
+  Write `fn new(config: ServerConfig)`, then
+  `let ServerConfig { db_path, working_path } = config;`.
+rule:
+  kind: parameter
+  has:
+    field: pattern
+    any:
+      - kind: tuple_pattern
+      - kind: struct_pattern
+      - kind: tuple_struct_pattern
+      - kind: slice_pattern
+  not:
+    inside: { kind: closure_parameters }

@@ -1,0 +1,9 @@
+id: reference-scope
+valid:
+  - 'fn f() { let foo = from_func(); other_func(&foo); }'
+  - 'fn f() { let bends = &player.ratchets["bends"]; let tail = &items[1..]; }'
+  - 'fn f() { let Tables { bags, .. } = &session.current; }'
+invalid:
+  - 'fn f() { let foo = &from_func(); other_func(foo); }'
+  - 'fn f() { let name = &format!("{player}/{ratchet}"); }'
+  - 'fn f() { let rows = &mut Vec::new(); }'

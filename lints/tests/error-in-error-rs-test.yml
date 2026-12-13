@@ -1,0 +1,6 @@
+id: error-in-error-rs
+valid:
+  - 'pub enum LoadError { NoTables }'
+  - 'impl TryFrom<String> for RowRange { type Error = String; }'
+invalid:
+  - 'pub enum Error { Load(LoadError), Store(StoreError) }'

@@ -1,0 +1,17 @@
+# From the idiomatic Rust handbook: dereferencing the reference you are given
+# reads more clearly than a pattern that strips it. Clippy's `map_clone`
+# catches only the bare `.map(|&x| x)`; this catches the pattern anywhere.
+id: no-reference-patterns
+language: rust
+severity: error
+message: dereference the reference rather than pattern-matching it
+note: |
+  Write `.filter(|roll| rows.at(*roll).is_none())`, not `.filter(|&roll| …)`.
+  A `.map` that only copies is `.copied()`.
+rule:
+  kind: reference_pattern
+  # `&(&step, _)` is one mistake, reported once.
+  not:
+    inside:
+      kind: reference_pattern
+      stopBy: end

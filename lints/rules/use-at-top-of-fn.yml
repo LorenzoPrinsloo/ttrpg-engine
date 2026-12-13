@@ -1,0 +1,22 @@
+# From the idiomatic Rust handbook, "Don't import all": an alias for a long
+# enum (`use TaskStatus as Ts;`) goes at the top of the function that needs
+# it, since a `use` applies to its whole block wherever it is written.
+id: use-at-top-of-fn
+language: rust
+severity: error
+message: put a function's own `use` at the top of its body
+note: Name the alias after the enum's initials, as `use TaskStatus as Ts;`.
+rule:
+  kind: use_declaration
+  inside:
+    kind: block
+    inside: { kind: function_item, field: body }
+  # After anything but another `use`, a comment, or the body's opening `{`.
+  follows:
+    stopBy: end
+    not:
+      any:
+        - kind: use_declaration
+        - kind: line_comment
+        - kind: block_comment
+        - regex: '^\{$'

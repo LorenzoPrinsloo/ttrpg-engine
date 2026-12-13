@@ -1,0 +1,71 @@
+# From the idiomatic Rust handbook, "Struct population": fill a struct either
+# all from variables (`Self { items, unique }`) or all by computation, never
+# a mix, where a computed field hides the others. Pull the computation into
+# a `let` above, in field order. Clippy checks the field order itself
+# (clippy.toml).
+#
+# Some values sit with either kind: constants (literals, `None`,
+# `BTreeMap::new()`) and one cheap step from a variable (`path.clone()`,
+# `name.into()`, `*uses`, `!used`, or `Some(…)` around any of these). Pulled
+# into a `let`, they would only add a line.
+id: uniform-struct-population
+language: rust
+severity: error
+message: compute this field in a `let` above, as the others come from variables
+note: |
+  Write `let path = root.join(name); LoadError::Player { path, source }`, not
+  `LoadError::Player { path: root.join(name), source }`.
+utils:
+  variable:
+    any:
+      - kind: identifier
+        not: { regex: ^None$ }
+      - kind: self
+      - kind: field_expression
+        not: { has: { stopBy: end, kind: call_expression } }
+  # One cheap step from a variable.
+  conversion:
+    any:
+      - matches: variable
+      - kind: unary_expression
+        has: { matches: variable }
+      - kind: call_expression
+        all:
+          - has: { field: function, kind: field_expression, has: { field: value, matches: variable } }
+          - has: { field: arguments, regex: '^\(\)$' }
+  wrapped:
+    # `Some(player)`, `Ok(path.clone())`.
+    kind: call_expression
+    all:
+      - has: { field: function, regex: '(^|::)[A-Z][A-Za-z0-9]*$' }
+      - has: { field: arguments, regex: '^\([^,]*\)$', has: { matches: conversion } }
+  constant:
+    any:
+      - kind: integer_literal
+      - kind: float_literal
+      - kind: string_literal
+      - kind: boolean_literal
+      - kind: char_literal
+      - kind: scoped_identifier
+      - kind: identifier
+        regex: ^None$
+      # `BTreeMap::new()`, `Default::default()`.
+      - kind: call_expression
+        all:
+          - has: { field: function, kind: scoped_identifier }
+          - has: { field: arguments, regex: '^\(\)$' }
+  moved-field:
+    any:
+      - kind: shorthand_field_initializer
+      - kind: field_initializer
+        has: { field: value, matches: variable }
+  computed-field:
+    kind: field_initializer
+    has:
+      field: value
+      not: { any: [{ matches: conversion }, { matches: wrapped }, { matches: constant }] }
+rule:
+  matches: computed-field
+  inside:
+    kind: field_initializer_list
+    has: { matches: moved-field }

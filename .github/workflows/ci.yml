@@ -21,7 +21,14 @@ jobs:
         run: cargo fmt --check
       - name: Tests
         run: cargo test
-      # Reports lints without failing the build: CLAUDE.md lists a few known
-      # warnings in existing code that are fixed only when that code changes.
+      # Fails on any warning, including the extra lints in Cargo.toml's
+      # [lints] table. Denied here rather than in the source, so a newer
+      # toolchain's new lint can't break a local build.
       - name: Clippy
-        run: cargo clippy --all-targets
+        run: cargo clippy --all-targets -- -D warnings
+      # House rules clippy can't check. `test` runs each rule against its own
+      # examples first, so a broken rule can't pass by matching nothing.
+      - name: ast-grep
+        run: |
+          npx --yes --package @ast-grep/cli@0.51.4 ast-grep test --skip-snapshot-tests
+          npx --yes --package @ast-grep/cli@0.51.4 ast-grep scan

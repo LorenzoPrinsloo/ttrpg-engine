@@ -1,0 +1,9 @@
+id: collect-with-placeholders
+valid:
+  - 'fn f() { let args: Vec<_> = std::env::args().skip(1).collect(); }'
+  - 'fn f() { let ratios: HashMap<_, _> = entries.map(ratio).collect(); }'
+  - 'fn f() { let total: u32 = parts.iter().sum(); }'
+invalid:
+  - 'fn f() { let args: Vec<String> = std::env::args().skip(1).collect(); }'
+  - 'fn f() { let ratios: HashMap<Encounter, f64> = entries.map(ratio).collect(); }'
+  - 'fn f() { let parts: Vec<(&T, u32)> = distributions.iter().map(part).collect(); }'

@@ -1,0 +1,23 @@
+id: mod-rs-only-declarations
+valid:
+  - |
+    pub mod bags;
+    mod math;
+    pub use self::bag::Bag;
+    #[cfg(test)]
+    mod tests;
+invalid:
+  - |
+    mod bag;
+    pub use self::bag::Bag;
+    pub fn helper() {}
+  - |
+    mod bag;
+    const LIMIT: u32 = 3;
+  - |
+    mod bag;
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn works() {}
+    }

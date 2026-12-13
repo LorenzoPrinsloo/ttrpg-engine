@@ -1,0 +1,30 @@
+# From the idiomatic Rust handbook, "Builder visibility": a builder is reached
+# through its type, `Foo::builder()`, so it has no constructor of its own that
+# callers could use instead. That includes `Default`, derived or written out.
+id: builder-constructors
+language: rust
+severity: error
+message: give the builder no public constructor, and start it from `Foo::builder()`
+note: Write `Foo::builder().bar("bar").build()?`, not `FooBuilder::new().bar("bar").build()?`.
+rule:
+  any:
+    # An associated function without `self` on the builder, visible outside it.
+    - kind: function_item
+      all:
+        - has: { kind: visibility_modifier }
+        - not: { has: { field: parameters, has: { kind: self_parameter } } }
+        - inside:
+            kind: impl_item
+            stopBy: end
+            not: { has: { field: trait, regex: . } }
+            has: { field: type, regex: 'Builder(<.*>)?$' }
+    - kind: impl_item
+      all:
+        - has: { field: trait, regex: ^Default$ }
+        - has: { field: type, regex: 'Builder(<.*>)?$' }
+    - kind: attribute_item
+      regex: 'derive\(.*\bDefault\b'
+      precedes:
+        stopBy: { not: { kind: attribute_item } }
+        kind: struct_item
+        has: { field: name, regex: Builder$ }

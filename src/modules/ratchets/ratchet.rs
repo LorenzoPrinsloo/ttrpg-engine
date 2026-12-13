@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::modules::config::RatchetFile;
 use crate::modules::markup::DiceExpr;
-use crate::modules::ratchets::Trigger::{AtOrOver, AtOrUnder};
 use crate::modules::tables::{Table, TableError};
 use crate::modules::track::{Moved, Track};
 
@@ -112,8 +111,9 @@ impl<T> Ratchet<T> {
                     // Hits are keyed by the start of their row's range. A
                     // hand-edited save can name a number no row covers,
                     // which has nothing to show.
-                    .filter_map(|(&start, &hits)| {
-                        let (_, CheckRow { effect, uses }) = check.rows.at(start)?;
+                    .filter_map(|(start, hits)| {
+                        let (_, CheckRow { effect, uses }) = check.rows.at(*start)?;
+                        let hits = *hits;
                         let applied = uses.applied(hits);
                         Some(RowHits {
                             effect,
@@ -215,16 +215,12 @@ impl<T> Thresholds<T> {
             }
         }
 
-        Ok(Thresholds { steps: map })
+        Ok(Self { steps: map })
     }
 
     // In force at the given `level`, lowest first.
     pub(crate) fn active(&self, level: u32) -> Vec<&T> {
-        self.steps
-            .iter()
-            .filter(|&(&step, _)| level >= step)
-            .map(|(_, item)| item)
-            .collect()
+        self.steps.range(..=level).map(|(_, item)| item).collect()
     }
 }
 
@@ -286,8 +282,8 @@ impl<T> Check<T> {
             return Err(RatchetError::Negative(start));
         };
 
-        let uncovered: Vec<u32> = (start..=end)
-            .filter(|&roll| rows.at(roll).is_none())
+        let uncovered: Vec<_> = (start..=end)
+            .filter(|roll| rows.at(*roll).is_none())
             .collect();
         if uncovered.is_empty() {
             Ok(Self {
@@ -302,8 +298,8 @@ impl<T> Check<T> {
     }
 
     pub(crate) fn roll(&self, level: u32) -> Result<Roll<'_, T>, RatchetError> {
-        let total: i64 = self.die.eval();
-        let roll: u32 = u32::try_from(total).map_err(|_| RatchetError::Negative(total))?;
+        let total = self.die.eval();
+        let roll = u32::try_from(total).map_err(|_| RatchetError::Negative(total))?;
 
         if self.trigger.check(roll, level) {
             let (range, CheckRow { effect, uses }) = self
@@ -335,8 +331,8 @@ pub enum Trigger {
 impl Trigger {
     fn check(&self, roll: u32, level: u32) -> bool {
         match self {
-            AtOrOver => roll >= level,
-            AtOrUnder => roll <= level,
+            Self::AtOrOver => roll >= level,
+            Self::AtOrUnder => roll <= level,
         }
     }
 }
@@ -375,19 +371,19 @@ pub enum RatchetError {
 impl Display for RatchetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RatchetError::Repeated(at) => {
+            Self::Repeated(at) => {
                 write!(f, "Repeated at {at}")
             }
-            RatchetError::Die(str) => {
+            Self::Die(str) => {
                 write!(f, "Invalid Die expression {str}")
             }
-            RatchetError::Rows { source } => {
+            Self::Rows { source } => {
                 write!(f, "{source}")
             }
-            RatchetError::Negative(at) => {
+            Self::Negative(at) => {
                 write!(f, "Negative {at}")
             }
-            RatchetError::Uncovered(rolls) => {
+            Self::Uncovered(rolls) => {
                 let listed = rolls
                     .iter()
                     .map(u32::to_string)
@@ -395,7 +391,7 @@ impl Display for RatchetError {
                     .join(", ");
                 write!(f, "Uncovered at {listed}")
             }
-            RatchetError::BelowFloor { level, floor } => write!(
+            Self::BelowFloor { level, floor } => write!(
                 f,
                 "level {level} is below the floor of {floor}, raise `level` or lower `floor`"
             ),
@@ -409,9 +405,8 @@ impl std::error::Error for RatchetError {}
 mod tests {
     use std::collections::HashMap;
 
-    use proptest::prop_oneof;
     use proptest::strategy::{Just, Strategy};
-    use proptest::{prop_assert, proptest};
+    use proptest::{prop_assert, prop_oneof, proptest};
 
     use super::*;
 
@@ -710,7 +705,7 @@ mod tests {
     fn a_row_applies_as_many_times_as_its_uses_allow() {
         let mut ratchet = ratchet(0, rows_with_uses(vec![(1..=10, "gain 5 stress", times(2))]));
 
-        let applied: Vec<bool> = (0..3)
+        let applied: Vec<_> = (0..3)
             .map(|_| matches!(ratchet.check().unwrap(), Outcome::Applied { .. }))
             .collect();
 
@@ -828,7 +823,7 @@ mod tests {
         let Effects::Hits(rows) = ratchet.effects() else {
             panic!("a check listed threshold steps");
         };
-        let listed: Vec<(&str, u32, u32)> = rows
+        let listed: Vec<_> = rows
             .iter()
             .map(|row| (row.effect.as_str(), row.hits, row.applied))
             .collect();

@@ -1,0 +1,11 @@
+# From the idiomatic Rust handbook, "Don't import all". Clippy's
+# `wildcard_imports` covers other globs, and can expand them with `--fix`,
+# but it allows `prelude::*` by default.
+id: no-prelude-imports
+language: rust
+severity: error
+message: import what you use by name, not through a prelude
+note: Clippy's `wildcard_imports` lists what a glob brings in.
+rule:
+  kind: use_wildcard
+  regex: (^|::)prelude::\*$

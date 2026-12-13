@@ -1,0 +1,18 @@
+# From the idiomatic Rust handbook, "When not to use Self": build values with
+# the concrete type, `SomeStruct { … }` rather than `Self::Response { … }`, so
+# the reader can see which type it is and what it has.
+id: concrete-types-in-bodies
+language: rust
+severity: error
+message: build the value with its concrete type, not through `Self::` and an associated type
+note: With `type Error = TableError;`, write `TableError::Overlap { … }`, not `Self::Error::Overlap { … }`.
+rule:
+  any:
+    - pattern: Self::$ASSOCIATED { $$$ }
+    - pattern: Self::$ASSOCIATED::$ITEM
+  inside:
+    kind: impl_item
+    stopBy: end
+    has:
+      kind: declaration_list
+      has: { kind: type_item, has: { field: name, pattern: $ASSOCIATED } }

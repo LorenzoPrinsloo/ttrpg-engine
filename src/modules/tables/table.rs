@@ -20,10 +20,10 @@ use crate::modules::draw::Draw;
 )]
 pub struct Table<T> {
     pub(crate) items: HashMap<RangeInclusive<u32>, Item<T>>,
-    max: u32,
-    min: u32,
+    pub(crate) max: u32,
+    pub(crate) min: u32,
     // are items in this bag unique (Have only 1 available and should remove the chance of finding one when one is discovered)
-    unique: bool,
+    pub(crate) unique: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -34,7 +34,7 @@ pub struct Item<T> {
 
 impl<T> Item<T> {
     fn new(value: T, available: bool) -> Self {
-        Item { value, available }
+        Self { value, available }
     }
 }
 
@@ -58,7 +58,10 @@ impl std::fmt::Display for TableError {
 
 impl std::error::Error for TableError {}
 
-impl<T: Clone + Eq + std::hash::Hash> Table<T> {
+impl<T> Table<T>
+where
+    T: Clone + Eq + std::hash::Hash,
+{
     // Fails rather than panics, because these rows come from a file the user
     // edits by hand.
     pub(crate) fn try_new(
@@ -80,11 +83,13 @@ impl<T: Clone + Eq + std::hash::Hash> Table<T> {
             .max()
             .ok_or(TableError::Empty)?;
 
-        Ok(Table {
-            items: distributions
-                .into_iter()
-                .map(|(k, (v, used))| (k, Item::new(v, !used)))
-                .collect(),
+        let items = distributions
+            .into_iter()
+            .map(|(k, (v, used))| (k, Item::new(v, !used)))
+            .collect();
+
+        Ok(Self {
+            items,
             max,
             min,
             unique,
@@ -94,8 +99,12 @@ impl<T: Clone + Eq + std::hash::Hash> Table<T> {
     fn find_overlap(
         ranges: Vec<&RangeInclusive<u32>>,
     ) -> Option<(&RangeInclusive<u32>, &RangeInclusive<u32>)> {
-        let mut sorted: Vec<&RangeInclusive<u32>> = ranges.to_vec();
-        sorted.sort_by_key(|r| r.start());
+        // Sorted in place: the caller builds the list for this alone.
+        let sorted = {
+            let mut sorted = ranges;
+            sorted.sort_by_key(|r| r.start());
+            sorted
+        };
 
         sorted.windows(2).find_map(|w| {
             let (a, b) = (w[0], w[1]);
@@ -119,10 +128,13 @@ impl<T> Table<T> {
     }
 }
 
-impl<T: Clone + Eq + std::hash::Hash> Draw for Table<T> {
+impl<T> Draw for Table<T>
+where
+    T: Clone + Eq + std::hash::Hash,
+{
     type Item = T;
 
-    fn draw(&mut self) -> Option<T> {
+    fn draw(&mut self) -> Option<Self::Item> {
         if self.items.values().all(|v| !v.available) {
             return None;
         }
@@ -348,7 +360,7 @@ mod tests {
     }
 
     fn named(rows: &[RangeInclusive<u32>], unique: bool) -> Table<String> {
-        let named: Vec<(RangeInclusive<u32>, String)> = rows
+        let named: Vec<_> = rows
             .iter()
             .map(|row| (row.clone(), format!("{row:?}")))
             .collect();

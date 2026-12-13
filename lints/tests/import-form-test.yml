@@ -1,0 +1,23 @@
+id: import-form
+valid:
+  - |
+    use starlark::environment::{FrozenModule, Module};
+    use starlark::eval::Evaluator;
+    use std::io::{self, BufRead, Write};
+  # Different visibilities can't share a line.
+  - |
+    pub use self::ratchet::{Ratchet, Trigger};
+    pub(crate) use self::ratchet::{Check, Payoff};
+  # A deeper path is a different parent.
+  - |
+    use std::collections::HashMap;
+    use std::collections::hash_map::Entry;
+invalid:
+  - |
+    use starlark::environment::FrozenModule;
+    use starlark::environment::Module;
+  - |
+    use starlark::values::{AllocValue, Freeze};
+    use starlark::values::ValueLike;
+  - use std::{fmt, io::Write};
+  - use std::{collections::{BTreeMap, HashMap}, fmt};

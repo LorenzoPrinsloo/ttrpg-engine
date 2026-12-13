@@ -20,7 +20,11 @@ pub enum LoadError {
         path: PathBuf,
         source: std::io::Error,
     },
-    Config(figment::Error),
+    // Boxed: figment's error is large, and every `Result` carrying a
+    // `LoadError` would pay for it on the happy path too.
+    Config {
+        source: Box<figment::Error>,
+    },
     Player {
         path: PathBuf,
         source: PlayerError,
@@ -58,10 +62,10 @@ impl fmt::Display for LoadError {
             ),
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
             // figment's message already names the key and the file.
-            Self::Config(error) => write!(f, "{error}"),
+            Self::Config { source } => write!(f, "{source}"),
             Self::Player { path, source } => write!(f, "{}: {source}", path.display()),
             Self::Duplicate { paths } => {
-                let listed: Vec<String> = paths
+                let listed: Vec<_> = paths
                     .iter()
                     .map(|path| path.display().to_string())
                     .collect();
@@ -76,3 +80,11 @@ impl fmt::Display for LoadError {
 }
 
 impl std::error::Error for LoadError {}
+
+impl From<figment::Error> for LoadError {
+    fn from(source: figment::Error) -> Self {
+        Self::Config {
+            source: Box::new(source),
+        }
+    }
+}

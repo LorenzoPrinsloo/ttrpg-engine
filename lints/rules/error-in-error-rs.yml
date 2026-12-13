@@ -1,0 +1,12 @@
+# From the idiomatic Rust handbook, "Define Error and Result in a standard
+# location": in a binary crate, the crate's `Error` is in `src/error.rs`. This
+# crate has one error enum per module instead (LoadError, StoreError, …), so
+# this guards where a crate-wide one would go.
+id: error-in-error-rs
+language: rust
+severity: error
+message: define the crate's `Error` in src/error.rs
+ignores: ["src/error.rs"]
+rule:
+  any: [{ kind: enum_item }, { kind: struct_item }]
+  has: { field: name, regex: ^Error$ }

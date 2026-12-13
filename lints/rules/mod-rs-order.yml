@@ -1,0 +1,74 @@
+# From the idiomatic Rust handbook, "How to structure mod.rs": most public
+# first, in blocks: `pub mod`, `pub(crate) mod`, `mod`, `pub use`,
+# `pub(crate) use`, `use`. Items behind `#[cfg(…)]` come last, in the same
+# order among themselves. (The handbook also asks for like-gated items to be
+# wrapped in `#[cfg(…)] { … }`, which isn't valid Rust for items, so that
+# part isn't checked.) Applies to `mod.rs` and `lib.rs` only.
+id: mod-rs-order
+language: rust
+severity: error
+message: |
+  mod.rs order: pub mod, pub(crate) mod, mod, pub use, pub(crate) use, use,
+  then the same again behind #[cfg]
+files: ["**/mod.rs", "src/lib.rs"]
+utils:
+  # Behind a `#[cfg(…)]` attribute directly above.
+  gated:
+    follows: { stopBy: neighbor, kind: attribute_item, regex: '^#\[cfg\(' }
+  pub-mod: { kind: mod_item, regex: '^pub mod ' }
+  crate-mod: { kind: mod_item, regex: '^pub\(crate\) mod ' }
+  private-mod: { kind: mod_item, regex: '^mod ' }
+  pub-use: { kind: use_declaration, regex: '^pub use ' }
+  crate-use: { kind: use_declaration, regex: '^pub\(crate\) use ' }
+  private-use: { kind: use_declaration, regex: '^use ' }
+  after-pub-mod: { any: [{ matches: crate-mod }, { matches: private-mod }, { matches: pub-use }, { matches: crate-use }, { matches: private-use }] }
+  after-crate-mod: { any: [{ matches: private-mod }, { matches: pub-use }, { matches: crate-use }, { matches: private-use }] }
+  after-private-mod: { any: [{ matches: pub-use }, { matches: crate-use }, { matches: private-use }] }
+  after-pub-use: { any: [{ matches: crate-use }, { matches: private-use }] }
+  after-crate-use: { any: [{ matches: private-use }] }
+rule:
+  any:
+    - all:
+        - matches: pub-mod
+        - not: { matches: gated }
+        - follows: { stopBy: end, any: [{ matches: gated }, { matches: after-pub-mod }] }
+    - all:
+        - matches: pub-mod
+        - matches: gated
+        - follows: { stopBy: end, all: [{ matches: gated }, { matches: after-pub-mod }] }
+    - all:
+        - matches: crate-mod
+        - not: { matches: gated }
+        - follows: { stopBy: end, any: [{ matches: gated }, { matches: after-crate-mod }] }
+    - all:
+        - matches: crate-mod
+        - matches: gated
+        - follows: { stopBy: end, all: [{ matches: gated }, { matches: after-crate-mod }] }
+    - all:
+        - matches: private-mod
+        - not: { matches: gated }
+        - follows: { stopBy: end, any: [{ matches: gated }, { matches: after-private-mod }] }
+    - all:
+        - matches: private-mod
+        - matches: gated
+        - follows: { stopBy: end, all: [{ matches: gated }, { matches: after-private-mod }] }
+    - all:
+        - matches: pub-use
+        - not: { matches: gated }
+        - follows: { stopBy: end, any: [{ matches: gated }, { matches: after-pub-use }] }
+    - all:
+        - matches: pub-use
+        - matches: gated
+        - follows: { stopBy: end, all: [{ matches: gated }, { matches: after-pub-use }] }
+    - all:
+        - matches: crate-use
+        - not: { matches: gated }
+        - follows: { stopBy: end, any: [{ matches: gated }, { matches: after-crate-use }] }
+    - all:
+        - matches: crate-use
+        - matches: gated
+        - follows: { stopBy: end, all: [{ matches: gated }, { matches: after-crate-use }] }
+    - all:
+        - matches: private-use
+        - not: { matches: gated }
+        - follows: { stopBy: end, any: [{ kind: mod_item }, { kind: use_declaration }], matches: gated }

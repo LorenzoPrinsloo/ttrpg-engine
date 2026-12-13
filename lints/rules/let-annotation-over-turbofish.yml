@@ -1,0 +1,18 @@
+# From the idiomatic Rust handbook, "Type annotations": prefer annotating the
+# `let` to a turbofish, which hides the type at the far end of a chain. With
+# a `?` after it, as `collect::<Result<_, _>>()?`, the turbofish names a
+# different type from the `let`'s, so it stays.
+id: let-annotation-over-turbofish
+language: rust
+severity: error
+message: annotate the `let` instead of using a turbofish
+note: |
+  Write `let names: Vec<_> = rows.iter().map(name).collect();`, not `let names = rows.iter().map(name).collect::<Vec<_>>();`.
+rule:
+  kind: let_declaration
+  all:
+    - not: { has: { field: type, regex: . } }
+    - has:
+        field: value
+        kind: call_expression
+        has: { field: function, kind: generic_function }

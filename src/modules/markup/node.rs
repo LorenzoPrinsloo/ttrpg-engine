@@ -9,10 +9,10 @@ use crate::markup::DiceExpr;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Node {
     Text(String),
-    Bold(Vec<Node>),
-    Italic(Vec<Node>),
-    Underline(Vec<Node>),
-    Color { color: Color, children: Vec<Node> },
+    Bold(Vec<Self>),
+    Italic(Vec<Self>),
+    Underline(Vec<Self>),
+    Color { color: Color, children: Vec<Self> },
     Dice(DiceExpr),
 }
 
@@ -24,7 +24,7 @@ impl Hash for Node {
         match self {
             Self::Text(text) => text.hash(state),
             Self::Bold(children) | Self::Italic(children) | Self::Underline(children) => {
-                children.hash(state)
+                children.hash(state);
             }
             Self::Dice(expr) => expr.hash(state),
             Self::Color { color, children } => {

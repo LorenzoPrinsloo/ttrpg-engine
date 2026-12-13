@@ -1,0 +1,11 @@
+id: convert-errors-early
+valid:
+  - |
+    fn f() {
+        let url = env::var("URL").ok().map(|url| Url::parse(&url).map_err(|source| Error::Url { source })).transpose()?;
+    }
+invalid:
+  - |
+    fn f() {
+        let url = env::var("URL").ok().map(|url| Url::parse(&url)).transpose().map_err(|source| Error::Url { source })?;
+    }

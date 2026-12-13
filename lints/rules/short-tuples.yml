@@ -1,0 +1,13 @@
+# From the idiomatic Rust handbook, "Tuple population": a tuple is read at a
+# glance only on one line. Once rustfmt breaks it over several, move its
+# parts into `let`s and build the tuple from them.
+id: short-tuples
+language: rust
+severity: error
+message: rustfmt broke this tuple over lines, so build its parts in `let`s first
+note: Write `let encounter = Encounter::markup(text); (encounter, used)`.
+rule:
+  kind: tuple_expression
+  regex: "\n"
+  # The outermost one, where the fix goes.
+  not: { inside: { kind: tuple_expression, stopBy: end } }

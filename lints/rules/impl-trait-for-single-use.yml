@@ -1,0 +1,46 @@
+# From the idiomatic Rust handbook, "Hide generic type parameters": a type
+# parameter used once, as one argument's type, reads better as `impl Trait`
+# in that argument. Clippy's `needless_lifetimes` and
+# `elidable_lifetime_names` do the same for lifetimes.
+id: impl-trait-for-single-use
+language: rust
+severity: error
+message: this type parameter is used once, so write the argument as `impl Trait`
+note: |
+  Write `fn transmit(tx: impl Transmitter)`, not `fn transmit<T: Transmitter>(tx: T)`.
+rule:
+  kind: type_parameter
+  # In order: `$T` is captured from the name first.
+  all:
+    - has: { field: name, pattern: $T }
+    # No other parameter's bound mentions it.
+    - not:
+        inside:
+          kind: type_parameters
+          has: { kind: type_parameter, has: { field: bounds, stopBy: end, pattern: $T } }
+    - inside:
+        kind: function_item
+        stopBy: end
+        all:
+          # Exactly one argument has it as its type.
+          - has:
+              field: parameters
+              has:
+                kind: parameter
+                # `T`, `&T` or `&mut T`. As a pattern, `&$T` would parse as a
+                # borrow expression, not a type.
+                has:
+                  field: type
+                  any:
+                    - pattern: $T
+                    - kind: reference_type
+                      has: { field: type, pattern: $T }
+                not:
+                  any:
+                    - follows: { stopBy: end, kind: parameter, has: { stopBy: end, pattern: $T } }
+                    - precedes: { stopBy: end, kind: parameter, has: { stopBy: end, pattern: $T } }
+          - not: { has: { field: return_type, stopBy: end, pattern: $T } }
+          - not: { has: { field: body, stopBy: end, pattern: $T } }
+          # A trait impl repeats the trait's own signature, as
+          # `fn hash<H: Hasher>`, and can't swap in `impl Trait` (E0643).
+          - not: { inside: { kind: impl_item, stopBy: end, has: { field: trait, regex: . } } }

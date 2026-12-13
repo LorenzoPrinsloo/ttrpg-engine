@@ -1,0 +1,11 @@
+id: impl-trait-for-single-use
+valid:
+  - 'fn transmit(tx: impl Transmitter, message: &Message<''_>) {}'
+  # Used twice, or in the return type, or in the body.
+  - 'fn pair<T: Clone>(first: T, second: T) {}'
+  - 'fn same<T: Clone>(value: &T) -> T { value.clone() }'
+  - 'fn build<T: Default>(count: usize) { let value = T::default(); }'
+  - 'impl Hash for Node { fn hash<H: Hasher>(&self, state: &mut H) {} }'
+invalid:
+  - 'fn transmit<T: Transmitter>(tx: T, message: &Message<''_>) {}'
+  - 'fn show<T>(value: &T) where T: Display { println!("{value}"); }'

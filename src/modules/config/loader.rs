@@ -7,16 +7,14 @@ use serde::Deserialize;
 
 use crate::config::provider::Nested;
 use crate::modules::bags::Bag;
-use crate::modules::config::PlayerFile;
 use crate::modules::config::error::LoadError;
-use crate::modules::config::hash;
-use crate::modules::config::paths;
+use crate::modules::config::{PlayerFile, hash, paths};
 use crate::modules::encounters::Encounter;
 use crate::modules::players::Player;
 use crate::modules::ratchets::Ratchet;
 use crate::modules::tables::Table;
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct Tables {
     #[serde(default)]
     pub bags: BTreeMap<String, Bag<Encounter>>,
@@ -49,7 +47,7 @@ pub fn load() -> Result<(PathBuf, Tables), Vec<LoadError>> {
 
 // Everything under `root`, which is taken as found: no searching.
 pub(crate) fn load_from(root: &Path) -> Result<Tables, Vec<LoadError>> {
-    let mut figment: Figment = Figment::new();
+    let mut figment = Figment::new();
     let mut errors: Vec<LoadError> = Vec::new();
     let mut hashes: BTreeMap<String, String> = BTreeMap::new();
 
@@ -86,7 +84,7 @@ pub(crate) fn load_from(root: &Path) -> Result<Tables, Vec<LoadError>> {
 
     let mut tables: Tables = figment
         .extract()
-        .map_err(|error| error.into_iter().map(LoadError::Config).collect::<Vec<_>>())?;
+        .map_err(|error| error.into_iter().map(LoadError::from).collect::<Vec<_>>())?;
 
     if tables.bags.is_empty() && tables.tables.is_empty() && tables.ratchets.is_empty() {
         return Err(vec![LoadError::NoTables {
@@ -96,7 +94,7 @@ pub(crate) fn load_from(root: &Path) -> Result<Tables, Vec<LoadError>> {
 
     let PlayerFiles { players } = figment
         .extract()
-        .map_err(|error| error.into_iter().map(LoadError::Config).collect::<Vec<_>>())?;
+        .map_err(|error| error.into_iter().map(LoadError::from).collect::<Vec<_>>())?;
     tables.players = players_from(root, players, &mut tables.ratchets)?;
 
     let errors = duplicates(root, &tables);
@@ -132,10 +130,10 @@ fn players_from(
             Ok(player) => {
                 players.insert(name, player);
             }
-            Err(source) => errors.push(LoadError::Player {
-                path: root.join(hash_key("players", &name)),
-                source,
-            }),
+            Err(source) => {
+                let path = root.join(hash_key("players", &name));
+                errors.push(LoadError::Player { path, source });
+            }
         }
     }
 
@@ -357,18 +355,16 @@ mod tests {
     // Every error loading `root` gives, one per line.
     fn errors(root: &Path) -> String {
         let errors = load_from(root).err().unwrap();
-        let lines: Vec<String> = errors.iter().map(LoadError::to_string).collect();
+        let lines: Vec<_> = errors.iter().map(LoadError::to_string).collect();
         lines.join("\n")
     }
 
     #[test]
     fn a_ratchet_a_player_names_is_theirs_and_not_shared() {
+        let alice = "[ratchets.bends]\nlevel = 0\nfloor = 0";
         let root = root_with(&[
             ("ratchets/bends.toml", BENDS_TOML),
-            (
-                "players/alice.toml",
-                "[ratchets.bends]\nlevel = 0\nfloor = 0",
-            ),
+            ("players/alice.toml", alice),
             ("players/bob.toml", "[ratchets.bends]"),
         ]);
 
@@ -468,8 +464,10 @@ mod tests {
 
     // The nested shape the per-file providers merge into: every file's contents
     // under `bags.<name>` or `tables.<name>`.
-    fn tables(source: &str) -> Result<Tables, figment::Error> {
-        Figment::from(Toml::string(source)).extract()
+    fn tables(source: &str) -> Result<Tables, Box<figment::Error>> {
+        Figment::from(Toml::string(source))
+            .extract()
+            .map_err(Box::new)
     }
 
     #[test]

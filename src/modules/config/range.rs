@@ -15,7 +15,9 @@ pub struct RowRange {
 
 impl From<RowRange> for String {
     fn from(row_range: RowRange) -> Self {
-        row_range.raw
+        // The span is read back from the spelling.
+        let RowRange { raw, span: _ } = row_range;
+        raw
     }
 }
 

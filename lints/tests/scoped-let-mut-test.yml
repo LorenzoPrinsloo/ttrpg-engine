@@ -1,0 +1,28 @@
+id: scoped-let-mut
+valid:
+  - |
+    fn f(ranges: Vec<u32>) {
+        let sorted = {
+            let mut sorted = ranges;
+            sorted.sort();
+            sorted
+        };
+        use_it(sorted);
+    }
+  # Mutated as it goes, not built then frozen: for review, not this rule.
+  - |
+    fn f() {
+        let mut errors = Vec::new();
+        errors.push(1);
+        report(errors);
+    }
+invalid:
+  - |
+    fn f(items: Vec<Row>) -> RowsFile {
+        let mut rows: Vec<RowEntry> = items.into_iter().map(RowEntry::from).collect();
+
+        // In range order.
+        rows.sort_by_key(|row| row.start);
+
+        RowsFile { rows }
+    }

@@ -143,15 +143,13 @@ mod tests {
     }
 
     use proptest::collection::vec;
-    use proptest::prop_oneof;
     use proptest::strategy::{Just, Strategy};
-    use proptest::{prop_assert, prop_assert_eq, proptest};
+    use proptest::{prop_assert, prop_assert_eq, prop_oneof, proptest};
 
     use super::*;
-    use Sign::{Add, Sub};
 
     fn roll(n: u32, sides: u32) -> (Sign, Term) {
-        (Add, Term::Roll(Die { n, sides }))
+        (Sign::Add, Term::Roll(Die { n, sides }))
     }
 
     #[test]
@@ -169,7 +167,7 @@ mod tests {
         assert_eq!(
             DiceExpr::parse("1d8 + 2d4 - 1"),
             Some(DiceExpr {
-                terms: vec![roll(1, 8), roll(2, 4), (Sub, Term::Const(1))],
+                terms: vec![roll(1, 8), roll(2, 4), (Sign::Sub, Term::Const(1))],
             })
         );
     }
@@ -228,7 +226,7 @@ mod tests {
     }
 
     fn terms() -> impl Strategy<Value = Vec<(Sign, Term)>> {
-        let sign = prop_oneof![Just(Add), Just(Sub)];
+        let sign = prop_oneof![Just(Sign::Add), Just(Sign::Sub)];
         let term = prop_oneof![
             (1..=20_u32, 1..=100_u32).prop_map(|(n, sides)| Term::Roll(Die { n, sides })),
             (0..=50_u32).prop_map(Term::Const),
@@ -238,7 +236,7 @@ mod tests {
             terms
                 .into_iter()
                 .enumerate()
-                .map(|(i, (sign, term))| (if i == 0 { Add } else { sign }, term))
+                .map(|(i, (sign, term))| (if i == 0 { Sign::Add } else { sign }, term))
                 .collect()
         })
     }
@@ -250,8 +248,8 @@ mod tests {
             .map(|(i, (sign, term))| {
                 let sign = match (i, sign) {
                     (0, _) => "",
-                    (_, Add) => "+",
-                    (_, Sub) => "-",
+                    (_, Sign::Add) => "+",
+                    (_, Sign::Sub) => "-",
                 };
                 let term = match term {
                     Term::Roll(Die { n, sides }) => format!("{n}d{sides}"),
@@ -270,8 +268,8 @@ mod tests {
                 Term::Const(value) => (i64::from(*value), i64::from(*value)),
             };
             match sign {
-                Add => (low + least, high + most),
-                Sub => (low - most, high - least),
+                Sign::Add => (low + least, high + most),
+                Sign::Sub => (low - most, high - least),
             }
         })
     }

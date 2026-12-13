@@ -1,0 +1,9 @@
+id: empty-vec
+valid:
+  - 'fn f() { let items: Vec<u32> = Vec::new(); }'
+  - 'fn f() { let items = Vec::with_capacity(rows.len()); }'
+  - 'fn f() { let tried = vec![cwd.join(CONF_ROOT)]; }'
+invalid:
+  - 'fn f() { let items: Vec<u32> = vec![]; }'
+  - 'fn f() { let items: Vec<u32> = Vec::with_capacity(0); }'
+  - 'fn f() { let items = vec![expensive(); 0]; }'

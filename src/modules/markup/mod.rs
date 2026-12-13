@@ -27,10 +27,9 @@ mod node;
 mod parser;
 mod render;
 
-pub use expr::{DiceExpr, Sign, Term};
-pub use node::Node;
-pub use parser::parse;
-pub use render::render;
-pub use render::render_nodes;
+pub use self::expr::{DiceExpr, Sign, Term};
+pub use self::node::Node;
+pub use self::parser::parse;
+pub use self::render::{render, render_nodes};
 
-pub(crate) use render::render_nodes_unrolled;
+pub(crate) use self::render::render_nodes_unrolled;

@@ -1,0 +1,27 @@
+# From the idiomatic Rust handbook, "How to structure mod.rs": a mod.rs only
+# declares the module's structure, its submodules and what it re-exports.
+# Anything defined there belongs in a file of its own. A lib.rs follows the
+# same rule but may also define the crate's `Error` and `Result`; this is a
+# binary crate, with no lib.rs, so only mod.rs is checked.
+id: mod-rs-only-declarations
+language: rust
+severity: error
+message: mod.rs only declares submodules and re-exports, so define this in a file of its own
+files: ["**/mod.rs"]
+rule:
+  inside: { kind: source_file }
+  any:
+    - kind: function_item
+    - kind: struct_item
+    - kind: enum_item
+    - kind: union_item
+    - kind: impl_item
+    - kind: trait_item
+    - kind: type_item
+    - kind: const_item
+    - kind: static_item
+    - kind: macro_definition
+    - kind: macro_invocation
+    # An inline module, `mod tests { … }`, rather than `mod tests;`.
+    - kind: mod_item
+      has: { field: body, kind: declaration_list }

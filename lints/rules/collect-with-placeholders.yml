@@ -1,0 +1,19 @@
+# From the idiomatic Rust handbook, "Type annotations": give the compiler only
+# what it needs. Collecting, that's which collection, so `Vec<_>` rather than
+# `Vec<String>`: the element type follows from the iterator, and can change
+# with it. Where the compiler can't infer an element type, keep it and say why
+# with `// ast-grep-ignore: collect-with-placeholders`.
+id: collect-with-placeholders
+language: rust
+severity: error
+message: annotate only the collection, as `Vec<_>`, and let the elements be inferred
+note: |
+  Write `let args: Vec<_> = std::env::args().collect();`, not `let args: Vec<String> = …`.
+rule:
+  kind: let_declaration
+  all:
+    - has:
+        field: type
+        kind: generic_type
+        has: { field: type_arguments, not: { regex: '^<\s*_(\s*,\s*_)*\s*>$' } }
+    - has: { field: value, regex: '\.collect\(\)$' }

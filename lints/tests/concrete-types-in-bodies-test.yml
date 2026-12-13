@@ -1,0 +1,23 @@
+id: concrete-types-in-bodies
+valid:
+  - |
+    impl Responder for MyType {
+        type Response = SomeStruct;
+        fn respond(&self) -> Self::Response { SomeStruct { some: 1 } }
+    }
+  # A variant of the type itself, not of an associated type.
+  - |
+    impl Trigger {
+        fn check(&self) -> bool { matches!(self, Self::AtOrOver) }
+    }
+invalid:
+  - |
+    impl Responder for MyType {
+        type Response = SomeStruct;
+        fn respond(&self) -> Self::Response { Self::Response { some: 1 } }
+    }
+  - |
+    impl TryFrom<u32> for Percent {
+        type Error = PercentError;
+        fn try_from(value: u32) -> Result<Self, Self::Error> { Err(Self::Error::TooLarge(value)) }
+    }

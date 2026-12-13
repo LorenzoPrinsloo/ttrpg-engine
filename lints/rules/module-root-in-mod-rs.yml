@@ -1,0 +1,14 @@
+# From the idiomatic Rust handbook, "Use mod.rs to declare a module-root": a
+# module made of several files keeps its root in `foo/mod.rs`, not in a
+# `foo.rs` beside `foo/`, which editors may list far from the directory. A
+# file that declares submodules (`mod bar;`) is such a root, so outside
+# mod.rs and the crate root that is the mistake.
+id: module-root-in-mod-rs
+language: rust
+severity: error
+message: this file declares submodules, so move it to `<name>/mod.rs`
+note: Move `src/foo.rs` to `src/foo/mod.rs`, beside the files it declares.
+ignores: ["**/mod.rs", "src/main.rs", "src/lib.rs"]
+rule:
+  kind: mod_item
+  not: { has: { field: body, kind: declaration_list } }

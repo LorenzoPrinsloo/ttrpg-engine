@@ -1,0 +1,29 @@
+# From the idiomatic Rust handbook, "Shadowing": in contained scopes, one
+# level at most. `if let Some(foo) = foo` shadows `foo` once; shadowing it
+# again inside makes the reader track three different `foo`s.
+#
+# How often a type-changing shadow happens takes types to know, so that half
+# of the rule is for review.
+id: shallow-shadowing
+language: rust
+severity: error
+message: this shadows a name that is already shadowed by the `if let` around it
+note: Give the inner binding its own name.
+utils:
+  shadows-own-name:
+    kind: let_condition
+    all:
+      - has: { field: value, pattern: $NAME }
+      - has: { field: pattern, stopBy: end, kind: identifier, pattern: $NAME }
+rule:
+  any:
+    - matches: shadows-own-name
+    - kind: let_declaration
+      has: { field: pattern, kind: identifier, pattern: $NAME }
+  inside:
+    stopBy: end
+    kind: block
+    inside:
+      kind: if_expression
+      field: consequence
+      has: { field: condition, matches: shadows-own-name }

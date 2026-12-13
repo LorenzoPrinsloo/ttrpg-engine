@@ -1,0 +1,14 @@
+id: no-tuple-indexing
+valid:
+  - 'fn line_through(point1: (f64, f64)) -> f64 { let (x1, y1) = point1; y1 - x1 }'
+  - 'fn f() { entries.map(|(encounter, (ratio, _))| (encounter, ratio)); }'
+  # A newtype's own impl.
+  - 'impl Meters { fn add(self, other: Self) -> Self { Self(self.0 + other.0) } }'
+  - 'impl PartialEq for Meters { fn eq(&self, other: &Self) -> bool { self.0 == other.0 } }'
+invalid:
+  - 'fn line_through(point1: (f64, f64)) -> f64 { point1.1 - point1.0 }'
+  - 'fn f() { entries.map(|(v, r)| (v, r.0)); }'
+  # `.0` of something that isn't `Self`, even inside an impl.
+  - 'impl Bag { fn f(&self, pair: (u32, u32)) -> u32 { pair.0 } }'
+  # A second field is not a newtype's.
+  - 'impl Point { fn y(&self) -> f64 { self.1 } }'

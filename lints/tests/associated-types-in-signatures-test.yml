@@ -1,0 +1,24 @@
+id: associated-types-in-signatures
+valid:
+  - |
+    impl TryFrom<RowsFile> for Table {
+        type Error = TableError;
+        fn try_from(file: RowsFile) -> Result<Self, Self::Error> { todo!() }
+    }
+  # The trait's input, which happens to share the error's type.
+  - |
+    impl TryFrom<String> for RowRange {
+        type Error = String;
+        fn try_from(raw: String) -> Result<Self, Self::Error> { todo!() }
+    }
+invalid:
+  - |
+    impl TryFrom<RowsFile> for Table {
+        type Error = TableError;
+        fn try_from(file: RowsFile) -> Result<Self, TableError> { todo!() }
+    }
+  - |
+    impl Draw for Bag<T> {
+        type Item = T;
+        fn draw(&mut self) -> Option<T> { todo!() }
+    }

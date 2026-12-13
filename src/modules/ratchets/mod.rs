@@ -1,5 +1,7 @@
 mod ratchet;
 
-pub use ratchet::{Ratchet, RatchetError, Trigger};
+pub use self::ratchet::{Ratchet, RatchetError, Trigger};
 
-pub(crate) use ratchet::{Check, CheckRow, Effects, Outcome, Payoff, RowHits, Thresholds, Uses};
+pub(crate) use self::ratchet::{
+    Check, CheckRow, Effects, Outcome, Payoff, RowHits, Thresholds, Uses,
+};

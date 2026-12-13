@@ -1,0 +1,19 @@
+id: where-clause-bounds
+valid:
+  - 'fn f<T: Display + Clone>(value: T) {}'
+  - 'impl<T> Bag<T> where T: Clone + Eq + std::hash::Hash {}'
+  - |
+    impl<'a, 'b, I, T> IterWrapper<I>
+    where
+        'b: 'a,
+        I: Iterator<Item = T> + 'a,
+        T: 'b,
+    {}
+invalid:
+  - 'impl<T: Clone + Eq + std::hash::Hash> Bag<T> {}'
+  - |
+    impl<'a, 'b: 'a, I: Iterator<Item = T> + 'a, T> IterWrapper<I>
+    where
+        T: 'b,
+    {}
+  - 'fn f<T: Display>(value: T) where T: Clone {}'

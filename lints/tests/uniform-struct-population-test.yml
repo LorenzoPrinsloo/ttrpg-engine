@@ -1,0 +1,14 @@
+id: uniform-struct-population
+valid:
+  - 'fn f() { Entry { id, key, value, pretty_date_modified } }'
+  - 'fn f() { Entry { id: self.id_of(key)?, key: key.clone(), value: self.get(key)? } }'
+  # Cheap conversions count as moving a variable in, constants go anywhere.
+  - 'fn f() { StoreError::Json { path: path.clone(), error } }'
+  - 'fn f() { Label { player: Some(player.as_str()), ratchet, uses: *uses, used: Some(!item.available) } }'
+  - 'fn f() { Ratchet { level, floor, hits: BTreeMap::new(), cap: None, version: SessionFile::VERSION } }'
+  - 'fn f() { Tables { bags: BTreeMap::from(bags), hashes: BTreeMap::new() } }'
+invalid:
+  - 'fn f() { Entry { id: self.id_of(key)?, key, value: value_stored_at_key } }'
+  - 'fn f() { LoadError::Player { path: root.join(hash_key("players", &name)), source } }'
+  - 'fn f() { ItemEntry { ratio, remaining: Some(items.iter().filter(|held| **held == item).count()) } }'
+  - 'fn f() { Self { items: distributions.into_iter().collect(), max, min } }'

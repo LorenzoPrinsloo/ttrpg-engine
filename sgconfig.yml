@@ -1,0 +1,6 @@
+# ast-grep: CLAUDE.md rules that no clippy lint covers, matched on the syntax
+# tree. `ast-grep scan` checks the code, `ast-grep test` checks the rules.
+ruleDirs:
+  - lints/rules
+testConfigs:
+  - testDir: lints/tests

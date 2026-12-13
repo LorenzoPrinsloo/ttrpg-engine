@@ -1,0 +1,10 @@
+# From the idiomatic Rust handbook, "No-information returns": a `match` that
+# yields `()` is control flow, so an arm that does nothing is an empty block.
+id: unit-match-arms
+language: rust
+severity: error
+message: write an arm that does nothing as `=> {}`
+rule:
+  kind: unit_expression
+  inside: { kind: match_arm, field: value }
+fix: '{}'

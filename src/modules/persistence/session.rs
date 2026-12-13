@@ -4,8 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bags::Bag;
 use crate::encounters::Encounter;
-use crate::modules::config::Tables;
-use crate::modules::config::hash_key;
+use crate::modules::config::{Tables, hash_key};
 use crate::modules::players::Player;
 use crate::modules::ratchets::Ratchet;
 use crate::modules::tables::Table;
@@ -158,7 +157,7 @@ fn restore_players(
                 continue;
             };
             let ratchet_key = hash_key("ratchets", &name);
-            let changed: Vec<&str> = [player_key.as_str(), ratchet_key.as_str()]
+            let changed: Vec<_> = [player_key.as_str(), ratchet_key.as_str()]
                 .into_iter()
                 .filter(|key| !unchanged(key, saved_hashes, fresh_hashes))
                 .collect();
@@ -240,7 +239,7 @@ mod tests {
         // The bag comes back through try_new: same entries by their source
         // text, the same 3:1 copies, and `unique` kept.
         let bag = &back.bags["artifacts"];
-        let texts: BTreeSet<&str> = bag
+        let texts: BTreeSet<_> = bag
             .distributions
             .keys()
             .map(|e| e.raw_text.as_str())
@@ -251,7 +250,7 @@ mod tests {
 
         // Ranges survive as their "1-19" / "20" spelling and back.
         let table = &back.tables["rumours"];
-        let rows: BTreeSet<(u32, u32, &str)> = table
+        let rows: BTreeSet<_> = table
             .items
             .iter()
             .map(|(range, item)| (*range.start(), *range.end(), item.value.raw_text.as_str()))
@@ -349,15 +348,16 @@ mod tests {
     // with `hash` as the fingerprint of both files.
     fn fresh(hash: &str) -> Tables {
         let saved = session();
+        let hashes = BTreeMap::from([
+            ("bags/artifacts.toml".to_string(), hash.to_string()),
+            ("tables/rumours.toml".to_string(), hash.to_string()),
+        ]);
         Tables {
             bags: saved.bags.clone(),
-            tables: saved.tables.clone(),
+            tables: saved.tables,
             ratchets: BTreeMap::new(),
             players: BTreeMap::new(),
-            hashes: BTreeMap::from([
-                ("bags/artifacts.toml".to_string(), hash.to_string()),
-                ("tables/rumours.toml".to_string(), hash.to_string()),
-            ]),
+            hashes,
         }
     }
 

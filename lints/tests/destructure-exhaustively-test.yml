@@ -1,0 +1,13 @@
+id: destructure-exhaustively
+valid:
+  - 'impl From<BagFile> for Bag { fn from(file: BagFile) -> Self { let BagFile { unique, items } = file; Self::new(items, unique) } }'
+  # A method call, and a closure's own parameter.
+  - 'impl From<Bag> for BagFile { fn from(bag: Bag) -> Self { let unique = bag.unique(); Self::new(entries.map(|item| item.text)) } }'
+  # A newtype's one field.
+  - 'impl PartialEq for Meters { fn eq(&self, other: &Self) -> bool { self.0 == other.0 } }'
+  # Not a conversion or comparison.
+  - 'impl Bag { fn len(&self) -> usize { self.items.len() } }'
+invalid:
+  - 'impl Ord for MyStruct { fn cmp(&self, other: &Self) -> Ordering { (&self.my, &self.thing).cmp(&(&other.my, &other.thing)) } }'
+  - 'impl TryFrom<RowsFile> for Table { fn try_from(file: RowsFile) -> Result<Self, Error> { Self::try_new(file.rows, file.unique) } }'
+  - 'impl Hash for Item { fn hash<H: Hasher>(&self, state: &mut H) { self.value.hash(state); } }'
