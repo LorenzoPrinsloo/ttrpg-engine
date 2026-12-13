@@ -27,7 +27,7 @@ impl TryFrom<BagFile> for Bag<Encounter> {
     fn try_from(file: BagFile) -> Result<Self, Self::Error> {
         let items = file.items.iter().map(|item| {
             (
-                Encounter::markup(&item.text.strip_suffix('\n').unwrap_or(&item.text)),
+                Encounter::markup(item.text.strip_suffix('\n').unwrap_or(&item.text)),
                 (item.ratio, item.remaining),
             )
         });
@@ -95,7 +95,7 @@ impl TryFrom<RowsFile> for Table<Encounter> {
                 (
                     row.range.span(),
                     (
-                        Encounter::markup(&row.text.strip_suffix('\n').unwrap_or(&row.text)),
+                        Encounter::markup(row.text.strip_suffix('\n').unwrap_or(&row.text)),
                         row.used.unwrap_or(false),
                     ),
                 )

@@ -94,7 +94,7 @@ impl<T: Clone + Eq + std::hash::Hash> Table<T> {
     fn find_overlap(
         ranges: Vec<&RangeInclusive<u32>>,
     ) -> Option<(&RangeInclusive<u32>, &RangeInclusive<u32>)> {
-        let mut sorted: Vec<&RangeInclusive<u32>> = ranges.iter().copied().collect();
+        let mut sorted: Vec<&RangeInclusive<u32>> = ranges.to_vec();
         sorted.sort_by_key(|r| r.start());
 
         sorted.windows(2).find_map(|w| {
@@ -109,7 +109,7 @@ impl<T> Table<T> {
     // looks its rows up rather than drawing them. `None` in a gap.
     pub(crate) fn at(&self, number: u32) -> Option<(&RangeInclusive<u32>, &T)> {
         if number > self.max || number < self.min {
-            return None;
+            None
         } else {
             self.items
                 .iter()
