@@ -52,7 +52,7 @@ Each player keeps their own copies of ratchets, named `alice/bends` at the promp
 
 ## Engine
 
-- [ ] **Seedable randomness.** Every draw uses `rand::rng()`, so a session can't be replayed and tests can only check statistics, never exact sequences. A seed saved with the session would allow both.
+- [ ] **Seedable randomness.** Every draw uses `rand::rng()`, so a session can't be replayed and tests can only check statistics, never exact sequences. A seed saved with the session would allow both. Designed in [docs/design/seeded-sessions.md](docs/design/seeded-sessions.md), with a command log and `rewind` ([ADR 0001](docs/adr/0001-seeded-sessions-with-a-command-log.md)).
 - [ ] **Unique table draws by rejection.** A draw from a nearly used-up unique table rerolls until it hits an available row. Choosing among the available rows, weighted by width, would take one roll.
 
 ## Known deviations from CLAUDE.md
