@@ -44,6 +44,8 @@ bob/bends: 1d10 = 2, level 5 → 7
 | `reset [table]` | Go back to how the file has it, in one table or all of them |
 | `roll 2d6+3` | Roll a dice expression |
 | `render markup` | Preview a markup string |
+| `history` | The commands that changed this session, numbered |
+| `rewind n` | Go back to just after command `n` (`0` for the start), keeping the log as it was |
 | `quit` | Leave (ctrl-D works too) |
 
 ## Bags and tables
@@ -128,11 +130,12 @@ Anything malformed is shown as written, so a typo in a file never stops the game
 Each game is saved as a named session, so a bag remembers what has come out between game nights:
 
 ```sh
-ttrpg-engine --session derelict draw encounters   # saved in derelict.json
-ttrpg-engine draw encounters                      # the "default" session
+ttrpg-engine --session derelict draw encounters             # saved in derelict.json
+ttrpg-engine draw encounters                                # the "default" session
+ttrpg-engine --session repro --seed 42 draw encounters 3    # a new session from seed 42
 ```
 
-The session saves after every command that changes something (a draw, a check that hits, a push or pull, a refill or a reset) and does so atomically, so a crash never leaves half a file. If you edit a config file between sessions, whatever it defines starts fresh from the file, with a note. A session file that can't be read stops the program rather than being overwritten. **[Sessions guide](docs/sessions.md)** covers where sessions are kept, the file format, `refill` versus `reset`, starting a bag part-drawn, and what happens when files change.
+The session saves after every command that changes something (a draw, a push or pull, a refill or a reset, or anything that rolls dice) and does so atomically, so a crash never leaves half a file. Its random choices all come from one generator saved with it, so the same seed and commands always give the same game. Each change is also written to a log first: `history` lists it, `rewind 3` goes back to just after the third command, and a log is enough to replay a game for a bug report. If you edit a config file between sessions, whatever it defines starts fresh from the file, with a note. A session file that can't be read stops the program rather than being overwritten. **[Sessions guide](docs/sessions.md)** covers seeds, the log, where sessions are kept, the file format, `refill` versus `reset`, starting a bag part-drawn, and what happens when files change.
 
 ## Kinds of random
 

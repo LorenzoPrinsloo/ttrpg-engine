@@ -14,7 +14,7 @@ ast-grep scan                    # house rules clippy can't check (lints/rules/)
 ast-grep test                    # the rules' own tests (lints/tests/)
 cargo fmt                        # the tree is rustfmt-clean; keep it that way
 make fix                         # build, apply clippy/cargo/ast-grep fixes, fmt; review with git diff
-cargo run -- [--session NAME] [command...]
+cargo run -- [--session NAME] [--seed N] [command...]
 ```
 
 `MOTHERSHIP_TABLES` overrides the config directory, `MOTHERSHIP_SESSIONS` the
@@ -32,11 +32,20 @@ sessions directory (default: platform data dir + `ttrpg-engine/sessions`).
   check or thresholds) and `Player` (one person's own copies of ratchets,
   named `alice/bends` at the prompt). A ratchet any player names has no
   shared copy.
-- `src/modules/persistence/` – `SessionFile` (what is saved, `capture`/`restore`)
-  and `SessionStore` (atomic save, versioned load).
-- `src/modules/shell.rs` – commands; autosaves through a callback after any
-  command that changed state.
-- `src/main.rs` – wires config → saved session → shell.
+- `src/modules/generator.rs` – `Generator`, the one seeded generator a
+  session draws everything from, saved with it.
+- `src/modules/persistence/` – `SessionFile` (what is saved, `capture`/`restore`),
+  the command log (`Segment`, `Entry`, `Log`) and `SessionStore` (atomic save,
+  versioned load, log append and archive).
+- `src/modules/startup.rs` – opens a session from its file and log: carries the
+  log on, replays what the file missed, or begins a new segment.
+- `src/modules/shell.rs` – commands; after any command that changed state, hands
+  a callback the log entry and the session to save. Also `replay`, `history`
+  and `rewind`.
+- `src/main.rs` – wires config → `startup::open` → shell.
+
+The design behind seeds and the log is in `docs/design/seeded-sessions.md` and
+`docs/adr/0001-seeded-sessions-with-a-command-log.md`.
 
 Behaviour that is easy to break:
 - A saved bag/table/ratchet is restored only if its file's fingerprint is
@@ -46,6 +55,12 @@ Behaviour that is easy to break:
 - A session file that exists but will not load stops the program: carrying on
   would overwrite it on the first draw.
 - One-shot commands print only their answer on stdout; notes go to stderr.
+- Replay depends on every random choice coming from the session's
+  `Generator`, never `rand::rng()`, and on anything drawn from being kept in a
+  fixed order (`BTreeMap`, not `HashMap`). A command that rolls dice is a
+  change, even if nothing else moved.
+- The log entry is written before the session file is saved, so a crash in
+  between is replayed on the next start.
 
 ## Rust rules
 

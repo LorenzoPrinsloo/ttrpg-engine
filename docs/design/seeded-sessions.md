@@ -1,6 +1,6 @@
 # Seeded sessions and a command log
 
-Functional spec. Status: agreed, 2026-12-14. The decisions behind it are in
+Functional spec. Status: implemented, 2026-12-14. The decisions behind it are in
 [ADR 0001](../adr/0001-seeded-sessions-with-a-command-log.md).
 
 ## Problem
@@ -228,18 +228,20 @@ Each can be checked by running the binary against temporary directories:
 11. One-shot commands still print only their answer on stdout. Every note above
     goes to stderr.
 
-## Open questions
+## Decided questions
 
-1. **What counts as a version change?** The proposal is the crate version
-   (`0.1.0` today). It rarely changes during development, so a build that draws
-   differently under the same version would only be caught by the fingerprint
-   check, at the next replay. The alternative is a constant bumped by hand
-   whenever drawing changes, as `SessionFile::VERSION` is for the file format.
-2. **Should `rewind` print each replayed command's output?** It would help when
-   looking into a report, but it's noisy otherwise. The proposal is silent for
-   now: `history`, `tables` and `effects` show where it ended up.
-3. **Should archived segments ever be cleaned up?** They're small (a session
-   file and a line per command) and are kept forever for now. A `prune` command
+These were open when the spec was agreed; each went with its proposal.
+
+1. **What counts as a version change?** The crate version (`0.1.0` today). It
+   rarely changes during development, so a build that draws differently under
+   the same version is only caught by the fingerprint check, at the next
+   replay. The alternative was a constant bumped by hand whenever drawing
+   changes, as `SessionFile::VERSION` is for the file format.
+2. **Should `rewind` print each replayed command's output?** No, it's silent:
+   `history`, `tables` and `effects` show where it ended up. Printing would
+   help when looking into a report, but it's noisy otherwise.
+3. **Should archived segments ever be cleaned up?** Not for now: they're small
+   (a session file and a line per command) and kept forever. A `prune` command
    could come later.
 
 ## Slices
