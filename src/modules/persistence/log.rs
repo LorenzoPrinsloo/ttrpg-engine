@@ -187,6 +187,13 @@ impl Log {
         &self.segment
     }
 
+    // Carries on in the given `segment` instead, written whole.
+    pub(crate) fn replace(&mut self, segment: Segment) -> Record<'_> {
+        self.segment = segment;
+        self.unwritten = false;
+        Record::Segment(&self.segment)
+    }
+
     // Adds the given `entry`, and says what has to be written for it.
     pub(crate) fn push(&mut self, entry: Entry) -> Record<'_> {
         let Self { segment, unwritten } = self;

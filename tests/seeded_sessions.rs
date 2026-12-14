@@ -370,3 +370,137 @@ fn a_log_that_cannot_be_used_begins_a_new_segment_with_a_note_on_stderr() {
     assert!(stdout.starts_with("1d6 = "), "{stdout}");
     assert_eq!(header(sessions.path(), "game.log")["reason"], "recovery");
 }
+
+fn game(config: &Path, sessions: &Path, command: &str) -> String {
+    let mut args = vec!["--session", "game"];
+    args.extend(command.split(' '));
+    run(config, sessions, &args)
+}
+
+const REWOUND: [&str; 5] = [
+    "draw loot",
+    "draw deck",
+    "roll 3d6",
+    "draw loot 2",
+    "draw deck 2",
+];
+
+#[test]
+fn after_a_rewind_the_same_commands_print_the_same_again() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+    play_game(config.path(), sessions.path(), &["roll 1d6"]);
+    let first: Vec<_> = REWOUND
+        .iter()
+        .map(|command| game(config.path(), sessions.path(), command))
+        .collect();
+
+    let rewound = game(config.path(), sessions.path(), "rewind 3");
+    let again: Vec<_> = REWOUND[2..]
+        .iter()
+        .map(|command| game(config.path(), sessions.path(), command))
+        .collect();
+
+    assert_eq!(rewound, "rewound to 3 (draw deck)\n");
+    assert_eq!(again, first[2..]);
+    // The segment before the rewind is kept whole.
+    let archived = std::fs::read_to_string(sessions.path().join("game.1.log")).unwrap();
+    assert_eq!(archived.lines().count(), 7, "{archived}");
+    assert_eq!(header(sessions.path(), "game.log")["reason"], "rewind");
+}
+
+#[test]
+fn a_rewind_that_cannot_be_done_changes_nothing_and_says_why() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+    play_game(config.path(), sessions.path(), &REWOUND[..4]);
+    let saved = std::fs::read(sessions.path().join("game.json")).unwrap();
+
+    let past_the_end = game(config.path(), sessions.path(), "rewind 9");
+
+    assert_eq!(past_the_end, "cannot rewind to 9: the log ends at 4\n");
+    assert_eq!(
+        std::fs::read(sessions.path().join("game.json")).unwrap(),
+        saved
+    );
+
+    // A fingerprint changed by hand: replay can't match it.
+    let path = sessions.path().join("game.log");
+    let log = std::fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<_> = log.lines().map(str::to_string).collect();
+    let mut entry: serde_json::Value = serde_json::from_str(&lines[2]).unwrap();
+    entry["state"] = "0000000000000000".into();
+    lines[2] = entry.to_string();
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+
+    let tampered = game(config.path(), sessions.path(), "rewind 3");
+
+    assert_eq!(
+        tampered,
+        "cannot rewind: replay differs from the log at 2 (draw deck)\n"
+    );
+    assert_eq!(
+        std::fs::read(sessions.path().join("game.json")).unwrap(),
+        saved
+    );
+    assert!(!sessions.path().join("game.1.log").exists());
+}
+
+#[test]
+fn commands_the_last_save_missed_are_replayed_with_a_note() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+    play_game(config.path(), sessions.path(), &REWOUND[..2]);
+    let file = sessions.path().join("game.json");
+    let before = std::fs::read(&file).unwrap();
+    game(config.path(), sessions.path(), REWOUND[2]);
+    game(config.path(), sessions.path(), REWOUND[3]);
+    let tables = game(config.path(), sessions.path(), "tables");
+
+    // As if the program stopped twice between writing the log and saving.
+    std::fs::write(&file, before).unwrap();
+    let output = launch(
+        config.path(),
+        sessions.path(),
+        &["--session", "game", "tables"],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr, "replayed 2 commands the last save missed\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), tables);
+    let next = game(config.path(), sessions.path(), REWOUND[4]);
+    let history = history(config.path(), sessions.path());
+    assert_eq!(history.lines().count(), 5, "{history}");
+    assert!(!next.is_empty());
+}
+
+#[test]
+fn a_log_with_no_session_file_opens_the_session_as_it_left_it() {
+    let config = setup();
+    let played = tempfile::tempdir().unwrap();
+    play_game(config.path(), played.path(), &REWOUND);
+    let tables = game(config.path(), played.path(), "tables");
+
+    // Only the log, in an empty sessions directory, as a bug report arrives.
+    let reported = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        played.path().join("game.log"),
+        reported.path().join("game.log"),
+    )
+    .unwrap();
+    let next = game(config.path(), played.path(), "draw deck");
+
+    let output = launch(
+        config.path(),
+        reported.path(),
+        &["--session", "game", "tables"],
+    );
+
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), tables);
+    assert_eq!(game(config.path(), reported.path(), "draw deck"), next);
+}

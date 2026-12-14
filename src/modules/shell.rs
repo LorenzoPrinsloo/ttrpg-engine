@@ -10,7 +10,7 @@ use crate::modules::draw::Draw;
 use crate::modules::encounters::Encounter;
 use crate::modules::generator::Generator;
 use crate::modules::markup::{self, DiceExpr};
-use crate::modules::persistence::{Entry, Log, Record, Segment, SessionFile};
+use crate::modules::persistence::{Entry, Log, Position, Reason, Record, Segment, SessionFile};
 use crate::modules::players::Player;
 use crate::modules::ratchets::{Effects, Outcome, Ratchet, RowHits};
 use crate::modules::tables::Table;
@@ -40,6 +40,7 @@ const HELP: &str = "\
 **roll** *2d6+3*      roll a dice expression
 **render** *markup*   preview a markup string
 **history**         the commands that changed this session, numbered
+**rewind** *n*        back to just after command n, or the start for 0
 **quit**            leave, as does ctrl-D
 
 A player's own copy of a ratchet is named *player/ratchet*, as in **check** *alice/bends*.
@@ -106,6 +107,22 @@ enum Flow {
     Continue,
     Quit,
 }
+
+// A replayed command that didn't leave the session as the log says it did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Diverged {
+    offset: usize,
+    command: String,
+}
+
+impl Display for Diverged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { offset, command } = self;
+        write!(f, "replay differs from the log at {offset} ({command})")
+    }
+}
+
+impl std::error::Error for Diverged {}
 
 // Which way `push` and `pull` move a ratchet's level.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -182,9 +199,16 @@ impl<W: Write> Session<W> {
 
         // Commands on the log itself, which replay never sees: they are not
         // recorded, so `command` doesn't know them.
-        if let ("history", _) = words(line) {
-            history(log.segment(), &mut self.out);
-            return Flow::Continue;
+        match words(line) {
+            ("history", _) => {
+                history(log.segment(), &mut self.out);
+                return Flow::Continue;
+            }
+            ("rewind", rest) => {
+                self.rewind(rest, log, save);
+                return Flow::Continue;
+            }
+            _ => {}
         }
 
         let before = self.generator.clone();
@@ -201,6 +225,64 @@ impl<W: Write> Session<W> {
             save(log.push(entry), &unplaced.at(position));
         }
         flow
+    }
+
+    // `rewind <offset>`: back to just after the given offset, by replaying
+    // the segment from its start. Nothing is lost: the segment is archived as
+    // it was, and a new one carries on with the commands up to there.
+    fn rewind(
+        &mut self,
+        rest: &str,
+        log: &mut Log,
+        save: &mut impl FnMut(Record<'_>, &SessionFile),
+    ) {
+        let Ok(offset) = rest.parse() else {
+            say!(
+                self.out,
+                "cannot rewind: give an offset from `history`, or 0 for the start"
+            );
+            return;
+        };
+        let Segment { header, entries } = log.segment();
+        let end = entries.len();
+        if offset > end {
+            say!(self.out, "cannot rewind to {offset}: the log ends at {end}");
+            return;
+        }
+
+        let kept = &entries[..offset];
+        let start = &header.start;
+        let fresh = {
+            let mut fresh = self.original.clone();
+            start.clone().restore(&mut fresh);
+            fresh
+        };
+        let (current, generator) =
+            match replay(fresh, start.generator.clone(), &self.original, kept) {
+                Ok(replayed) => replayed,
+                Err(diverged) => {
+                    say!(self.out, "cannot rewind: {diverged}");
+                    return;
+                }
+            };
+
+        let what = kept
+            .last()
+            .map_or_else(|| "the start".to_string(), |entry| entry.command.clone());
+        let rewound = Segment {
+            entries: kept.to_vec(),
+            ..Segment::new(header.segment + 1, Reason::Rewind, start.clone())
+        };
+        let position = Position {
+            segment: rewound.header.segment,
+            offset,
+        };
+
+        self.current = current;
+        self.generator = generator;
+        let file = SessionFile::capture(&self.current, &self.generator).at(position);
+        save(log.replace(rewound), &file);
+        say!(self.out, "rewound to {offset} ({what})");
     }
 
     // The commands replay can run: those on the session's tables.
@@ -717,6 +799,43 @@ fn draw_from(
 
 // `"artifacts 3"` splits into `("artifacts", 3)`; anything without a trailing
 // number keeps its whole text and draws once.
+// Runs the given `entries` again from `current` and `generator`, without
+// output, checking that each leaves the session as the log says it did.
+// Gives the session as the last of them left it.
+pub(crate) fn replay(
+    current: Tables,
+    generator: Generator,
+    original: &Tables,
+    entries: &[Entry],
+) -> Result<(Tables, Generator), Diverged> {
+    let mut session = Session::new(current, original.clone(), generator, io::sink());
+
+    for Entry {
+        offset,
+        command,
+        state,
+    } in entries
+    {
+        session.command(command);
+        let replayed = SessionFile::capture(&session.current, &session.generator).state();
+        if replayed != *state {
+            return Err(Diverged {
+                offset: *offset,
+                command: command.clone(),
+            });
+        }
+    }
+
+    let Session {
+        current,
+        original: _,
+        generator,
+        changed: _,
+        out: _,
+    } = session;
+    Ok((current, generator))
+}
+
 // The command word of the given `line`, and the rest of it.
 fn words(line: &str) -> (&str, &str) {
     let line = line.trim();
@@ -1218,6 +1337,156 @@ mod tests {
 
         assert_eq!(after(7, &lines), after(7, &lines));
         assert_ne!(after(7, &lines), after(8, &lines));
+    }
+
+    // A seeded session that keeps what it says, and a log beginning where
+    // it is.
+    fn heard() -> (Session<Vec<u8>>, Log) {
+        let current = session().current;
+        let generator = Generator::seed_from_u64(7);
+        let session = Session::new(current.clone(), current, generator, Vec::new());
+        let start = SessionFile::capture(&session.current, &session.generator);
+        let log = Log::unwritten(Segment::new(1, Reason::New, start));
+        (session, log)
+    }
+
+    // The fingerprint of the given `session` as it stands.
+    fn state<W>(session: &Session<W>) -> String {
+        SessionFile::capture(&session.current, &session.generator).state()
+    }
+
+    // Runs the given `line`, and gives how many saves it made and what it
+    // said.
+    fn hear(session: &mut Session<Vec<u8>>, log: &mut Log, line: &str) -> (usize, String) {
+        let mut saves = 0;
+        session.step(line, log, &mut |_: Record<'_>, _: &SessionFile| {
+            saves += 1;
+        });
+        let said = String::from_utf8(std::mem::take(&mut session.out)).unwrap();
+        (saves, said)
+    }
+
+    const PLAYED: [&str; 4] = [
+        "draw artifacts",
+        "roll 2d6",
+        "push bends 1d10",
+        "draw rumours",
+    ];
+
+    // Plays `PLAYED`, and gives the state at the start and after each.
+    fn played(session: &mut Session<Vec<u8>>, log: &mut Log) -> Vec<String> {
+        let start = state(session);
+        let after = PLAYED.iter().map(|line| {
+            hear(session, log, line);
+            state(session)
+        });
+        std::iter::once(start).chain(after).collect()
+    }
+
+    #[test]
+    fn rewinding_goes_back_to_just_after_the_offset_in_a_new_segment() {
+        let (mut session, mut log) = heard();
+        let states = played(&mut session, &mut log);
+
+        let (saves, said) = hear(&mut session, &mut log, "rewind 2");
+
+        assert_eq!(said, "rewound to 2 (roll 2d6)\n");
+        assert_eq!(saves, 1);
+        assert_eq!(state(&session), states[2]);
+        let Segment { header, entries } = log.segment();
+        assert_eq!((header.segment, header.reason), (2, Reason::Rewind));
+        let commands: Vec<_> = entries.iter().map(|entry| entry.command.as_str()).collect();
+        assert_eq!(commands, PLAYED[..2]);
+    }
+
+    #[test]
+    fn after_a_rewind_the_same_commands_play_out_the_same_again() {
+        let (mut session, mut log) = heard();
+        let states = played(&mut session, &mut log);
+
+        hear(&mut session, &mut log, "rewind 1");
+        let again: Vec<_> = PLAYED[1..]
+            .iter()
+            .map(|line| {
+                hear(&mut session, &mut log, line);
+                state(&session)
+            })
+            .collect();
+
+        assert_eq!(again, states[2..]);
+    }
+
+    #[test]
+    fn rewinding_to_0_goes_back_to_the_start() {
+        let (mut session, mut log) = heard();
+        let states = played(&mut session, &mut log);
+
+        let (_, said) = hear(&mut session, &mut log, "rewind 0");
+
+        assert_eq!(said, "rewound to 0 (the start)\n");
+        assert_eq!(state(&session), states[0]);
+        assert!(log.segment().entries.is_empty());
+    }
+
+    #[test]
+    fn rewinding_past_the_end_changes_nothing() {
+        let (mut session, mut log) = heard();
+        played(&mut session, &mut log);
+        let before = state(&session);
+
+        let no_offset = "cannot rewind: give an offset from `history`, or 0 for the start";
+        for (line, error) in [
+            ("rewind 9", "cannot rewind to 9: the log ends at 4"),
+            ("rewind", no_offset),
+            ("rewind -1", no_offset),
+        ] {
+            let (saves, said) = hear(&mut session, &mut log, line);
+
+            assert_eq!(said, format!("{error}\n"));
+            assert_eq!(saves, 0, "{line}");
+        }
+        assert_eq!(state(&session), before);
+        assert_eq!(log.segment().header.segment, 1);
+    }
+
+    #[test]
+    fn rewinding_through_a_log_that_does_not_replay_changes_nothing() {
+        let (mut session, mut log) = heard();
+        played(&mut session, &mut log);
+        let before = state(&session);
+        let mut tampered = log.segment().clone();
+        tampered.entries[1].state = "0".repeat(16);
+        let mut log = Log::written(tampered);
+
+        let (saves, said) = hear(&mut session, &mut log, "rewind 3");
+
+        assert_eq!(
+            said,
+            "cannot rewind: replay differs from the log at 2 (roll 2d6)\n"
+        );
+        assert_eq!(saves, 0);
+        assert_eq!(state(&session), before);
+    }
+
+    #[test]
+    fn history_and_rewind_are_not_recorded() {
+        let (mut session, mut log) = heard();
+        played(&mut session, &mut log);
+
+        hear(&mut session, &mut log, "history");
+        hear(&mut session, &mut log, "rewind 4");
+        let (_, said) = hear(&mut session, &mut log, "history");
+
+        let listed: Vec<_> = said.lines().map(str::trim).collect();
+        assert_eq!(
+            listed,
+            [
+                "1  draw artifacts",
+                "2  roll 2d6",
+                "3  push bends 1d10",
+                "4  draw rumours"
+            ]
+        );
     }
 
     #[test]

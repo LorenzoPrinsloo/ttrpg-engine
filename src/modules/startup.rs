@@ -1,11 +1,12 @@
-use std::fmt::Display;
-use std::path::Path;
+use std::fmt::{self, Display};
+use std::path::{Path, PathBuf};
 
 use crate::modules::config::Tables;
 use crate::modules::generator::Generator;
 use crate::modules::persistence::{
     Header, Log, LogFile, PROGRAM, Position, Reason, Segment, SessionFile, SessionStore, StoreError,
 };
+use crate::modules::shell::{self, Diverged};
 
 // A session ready to run.
 #[derive(Debug)]
@@ -25,6 +26,19 @@ struct Restart {
     note: Option<String>,
 }
 
+// A session that can't be opened. Carrying on with a fresh one would
+// archive what is there on the first change, out of the user's sight.
+#[derive(Debug)]
+pub(crate) enum OpenError {
+    Store { source: StoreError },
+    // A log with no session file, written by another version.
+    Program { path: PathBuf, found: String },
+    // A log with no session file, written with other config files.
+    Config { path: PathBuf },
+    // A log with no session file that doesn't replay as it was written.
+    Replay { path: PathBuf, source: Diverged },
+}
+
 // Opens the session `name` over the given `original` config, from its file
 // and its log, as "On start" in docs/design/seeded-sessions.md has it. A new
 // session starts from the given `fresh` generator.
@@ -33,22 +47,35 @@ pub(crate) fn open(
     name: &str,
     original: &Tables,
     fresh: Generator,
-) -> Result<Opened, StoreError> {
-    let saved = store.load(name)?;
+) -> Result<Opened, OpenError> {
+    let saved = store
+        .load(name)
+        .map_err(|source| OpenError::Store { source })?;
     let log = store.read_log(name);
-    let path = store.log_path(name)?;
+    let path = store
+        .log_path(name)
+        .map_err(|source| OpenError::Store { source })?;
+    let archived = store
+        .last_archive(name)
+        .map_err(|source| OpenError::Store { source })?;
 
     let placed = saved.as_ref().and_then(|saved| saved.log);
-    let next = next_segment(store.last_archive(name)?, placed, &log);
+    let next = next_segment(archived, placed, &log);
 
     let Some(saved) = saved else {
-        let log = begin(original, &fresh, next, Reason::New);
-        return Ok(Opened {
-            current: original.clone(),
-            generator: fresh,
-            log,
-            notes: Vec::new(),
-        });
+        return match log {
+            Ok(Some(file)) => from_log(file, original, path),
+            Ok(None) => {
+                let log = begin(original, &fresh, next, Reason::New);
+                Ok(Opened {
+                    current: original.clone(),
+                    generator: fresh,
+                    log,
+                    notes: Vec::new(),
+                })
+            }
+            Err(source) => Err(OpenError::Store { source }),
+        };
     };
 
     let generator = saved.generator.clone();
@@ -60,33 +87,37 @@ pub(crate) fn open(
 
     // Saved before sessions kept a log: its first segment starts here.
     let carried = placed.map_or(Err(Restart::quietly(Reason::New)), |position| {
-        carry_on(position, log, original, &path)
+        carry_on(position, log, &current, &generator, original, &path)
     });
 
-    let (log, notes) = match carried {
-        Ok(carried) => carried,
+    let opened = match carried {
+        Ok(opened) => opened,
         Err(Restart { reason, note }) => {
             let log = begin(&current, &generator, next, reason);
-            (log, note.into_iter().collect())
+            let notes = note.into_iter().collect();
+            Opened {
+                current,
+                generator,
+                log,
+                notes,
+            }
         }
     };
-    let notes = [restored, notes].concat();
-    Ok(Opened {
-        current,
-        generator,
-        log,
-        notes,
-    })
+    let notes = [restored, opened.notes].concat();
+    Ok(Opened { notes, ..opened })
 }
 
-// The log on disk, carried on from the session saved at `position`, if it
-// can be.
+// The log on disk, carried on from `current` and `generator`, saved at
+// `position`, if it can be. Commands the session file missed, when the
+// program stopped between writing the log and saving, are replayed.
 fn carry_on(
     position: Position,
     log: Result<Option<LogFile>, StoreError>,
+    current: &Tables,
+    generator: &Generator,
     original: &Tables,
     path: &Path,
-) -> Result<(Log, Vec<String>), Restart> {
+) -> Result<Opened, Restart> {
     let LogFile { segment, cut } = match log {
         Ok(Some(file)) => file,
         Ok(None) => return Err(Restart::unusable("it is missing")),
@@ -116,23 +147,84 @@ fn carry_on(
             "it is segment {number}, the session file is in {saved}"
         )));
     }
-    if position.offset != end {
+    if position.offset > end {
         let saved = position.offset;
         return Err(Restart::unusable(format!(
             "it ends at {end}, the session file at {saved}"
         )));
     }
 
-    if !cut {
-        return Ok((Log::written(segment), Vec::new()));
+    let missed = &segment.entries[position.offset..];
+    let (current, generator) = shell::replay(current.clone(), generator.clone(), original, missed)
+        .map_err(Restart::unusable)?;
+    let replayed = match missed.len() {
+        0 => None,
+        1 => Some("replayed 1 command the last save missed".to_string()),
+        count => Some(format!("replayed {count} commands the last save missed")),
+    };
+
+    let (log, cut) = resume(segment, cut, path);
+    let notes = cut.into_iter().chain(replayed).collect();
+    Ok(Opened {
+        current,
+        generator,
+        log,
+        notes,
+    })
+}
+
+// A session with a log and no file, as a bug report arrives: rebuilt by
+// replaying the log from its start.
+fn from_log(file: LogFile, original: &Tables, path: PathBuf) -> Result<Opened, OpenError> {
+    let LogFile { segment, cut } = file;
+    let Header {
+        segment: _,
+        program,
+        reason: _,
+        start,
+    } = &segment.header;
+
+    if program != PROGRAM {
+        let found = program.clone();
+        return Err(OpenError::Program { path, found });
     }
-    // Written whole with the next change, so nothing is appended to the
-    // half line.
+    if start.config_hashes != original.hashes {
+        return Err(OpenError::Config { path });
+    }
+
+    let fresh = {
+        let mut fresh = original.clone();
+        start.clone().restore(&mut fresh);
+        fresh
+    };
+    let replayed = shell::replay(fresh, start.generator.clone(), original, &segment.entries);
+    let (current, generator) = match replayed {
+        Ok(replayed) => replayed,
+        Err(source) => return Err(OpenError::Replay { path, source }),
+    };
+
+    let (log, cut) = resume(segment, cut, &path);
+    let notes = cut.into_iter().collect();
+    Ok(Opened {
+        current,
+        generator,
+        log,
+        notes,
+    })
+}
+
+// The given `segment` to carry on in, with a note if the last line of its
+// file was cut off. Then it is written whole with the next change, so
+// nothing is appended to the half line.
+fn resume(segment: Segment, cut: bool, path: &Path) -> (Log, Option<String>) {
+    if !cut {
+        return (Log::written(segment), None);
+    }
     let note = format!(
         "{}: the last line was cut off, and is dropped",
         path.display()
     );
-    Ok((Log::unwritten(segment), vec![note]))
+    (Log::unwritten(segment), Some(note))
 }
 
 // A new segment, numbered `number`, beginning from `current` and
@@ -157,6 +249,31 @@ fn next_segment(
         Err(_) => known + 2,
     }
 }
+
+impl Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Store { source } => write!(f, "{source}"),
+            Self::Program { path, found } => write!(
+                f,
+                "{}: written by version {found}, this is {PROGRAM}: open it with that version",
+                path.display()
+            ),
+            Self::Config { path } => write!(
+                f,
+                "{}: written with other config files than these: open it with the ones it was written with",
+                path.display()
+            ),
+            Self::Replay { path, source } => write!(
+                f,
+                "{}: cannot open the session from its log: {source}",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
 
 impl Restart {
     // A new segment for the given `reason`, which needs no note: the restore
@@ -422,5 +539,75 @@ mod tests {
         assert_eq!(log.segment().entries.len(), 2);
         assert!(notes[0].contains("cut off"), "{notes:?}");
         assert!(unwritten(&mut log));
+    }
+
+    #[test]
+    fn missed_commands_that_do_not_replay_begin_a_new_segment_and_say_why() {
+        let fixture = fixture();
+        // Their fingerprints are blank, which no session has.
+        let segment = segment(&fixture.original, 1, 2);
+        played(
+            &fixture,
+            Some(Position {
+                segment: 1,
+                offset: 0,
+            }),
+            Some(&segment),
+        );
+
+        let Opened { log, notes, .. } = open_game(&fixture);
+
+        assert_eq!(log.segment().header.reason, Reason::Recovery);
+        assert_eq!(
+            notes,
+            [
+                "the session's log couldn't be used (replay differs from the log at 1 (roll 1d6)), a new one starts here"
+            ]
+        );
+    }
+
+    // Writes `segment` as the session's log, with no session file beside it.
+    fn reported(fixture: &Fixture, segment: &Segment) {
+        fixture
+            .store
+            .record("game", Record::Segment(segment))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_log_with_no_session_file_opens_where_it_ends() {
+        let fixture = fixture();
+        reported(&fixture, &segment(&fixture.original, 4, 0));
+
+        let Opened { mut log, notes, .. } = open_game(&fixture);
+
+        assert_eq!(log.segment().header.segment, 4);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(!unwritten(&mut log));
+    }
+
+    #[test]
+    fn a_log_with_no_session_file_that_cannot_be_replayed_stops_the_start() {
+        let fixture = fixture();
+        let mut other_version = segment(&fixture.original, 1, 0);
+        other_version.header.program = "0.0.0".to_string();
+        let mut other_config = segment(&fixture.original, 1, 0);
+        other_config.header.start.config_hashes =
+            BTreeMap::from([("bags/loot.toml".to_string(), "abc".to_string())]);
+        let unreplayable = segment(&fixture.original, 1, 2);
+
+        for (segment, error) in [
+            (other_version, "written by version 0.0.0"),
+            (other_config, "written with other config files"),
+            (unreplayable, "replay differs from the log at 1 (roll 1d6)"),
+        ] {
+            reported(&fixture, &segment);
+
+            let opened = open(&fixture.store, "game", &fixture.original, rng());
+
+            let error_text = opened.unwrap_err().to_string();
+            assert!(error_text.contains("game.log: "), "{error_text}");
+            assert!(error_text.contains(error), "{error_text}");
+        }
     }
 }
