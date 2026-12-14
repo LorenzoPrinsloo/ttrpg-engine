@@ -5,13 +5,19 @@ use serde::{Deserialize, Serialize};
 use crate::bags::Bag;
 use crate::encounters::Encounter;
 use crate::modules::config::{Tables, hash_key};
+use crate::modules::generator::Generator;
 use crate::modules::players::Player;
 use crate::modules::ratchets::Ratchet;
 use crate::modules::tables::Table;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct SessionFile {
     pub(crate) version: u32,
+    // The generator as the last command left it, so a restart carries on
+    // with the next numbers rather than fresh ones. Format 2 files, from
+    // before a session kept one, have none.
+    #[serde(default)]
+    pub(crate) generator: Option<Generator>,
     pub(crate) config_hashes: BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) bags: BTreeMap<String, Bag<Encounter>>,
@@ -27,12 +33,14 @@ impl SessionFile {
     // The newest format this build reads. A file saying more came from a
     // newer build, and may hold fields this one would drop on the next save.
     // 2 added ratchets and players: a build reading only 1 would drop them on
-    // its save.
-    pub(crate) const VERSION: u32 = 2;
+    // its save. 3 added the generator, which a build reading only 2 would
+    // drop, and the session would carry on as if freshly seeded.
+    pub(crate) const VERSION: u32 = 3;
 
     // What gets written to disk: everything in the given `current` as it
-    // stands, with the fingerprints of the files it was loaded from.
-    pub(crate) fn capture(current: &Tables) -> Self {
+    // stands, with the fingerprints of the files it was loaded from, and the
+    // given `generator`.
+    pub(crate) fn capture(current: &Tables, generator: &Generator) -> Self {
         let Tables {
             bags,
             tables,
@@ -43,6 +51,7 @@ impl SessionFile {
 
         Self {
             version: Self::VERSION,
+            generator: Some(generator.clone()),
             config_hashes: hashes.clone(),
             bags: bags.clone(),
             tables: tables.clone(),
@@ -59,8 +68,10 @@ impl SessionFile {
     pub(crate) fn restore(self, fresh: &mut Tables) -> Vec<String> {
         // Taken apart in full, so a field added to the file has to be thought
         // about here too.
+        // The generator is the caller's to take out first.
         let Self {
             version: _,
+            generator: _,
             config_hashes,
             bags,
             tables,
@@ -196,7 +207,6 @@ mod tests {
 
     use super::*;
     use crate::modules::draw::Draw;
-    use crate::modules::generator::Generator;
 
     // Any seed will do: these check what a save keeps, not what was drawn.
     fn rng() -> Generator {
@@ -225,6 +235,7 @@ mod tests {
 
         SessionFile {
             version: 1,
+            generator: None,
             config_hashes: BTreeMap::from([
                 ("bags/artifacts.toml".to_string(), "abc123".to_string()),
                 ("tables/rumours.toml".to_string(), "def456".to_string()),
@@ -384,7 +395,7 @@ mod tests {
             .draw(&mut rng())
             .unwrap();
 
-        round_trip(&SessionFile::capture(&tables))
+        round_trip(&SessionFile::capture(&tables, &rng()))
     }
 
     #[test]
@@ -473,7 +484,7 @@ mod tests {
         let alice = tables.players.get_mut("alice").unwrap();
         alice.ratchets.get_mut("bends").unwrap().level = 7;
 
-        round_trip(&SessionFile::capture(&tables))
+        round_trip(&SessionFile::capture(&tables, &rng()))
     }
 
     #[test]
@@ -512,7 +523,7 @@ mod tests {
             let mut shared = crewed("same", "same");
             let alice = shared.players.remove("alice").unwrap();
             shared.ratchets = alice.ratchets;
-            round_trip(&SessionFile::capture(&shared))
+            round_trip(&SessionFile::capture(&shared, &rng()))
         };
         let mut tables = crewed("same", "same");
 

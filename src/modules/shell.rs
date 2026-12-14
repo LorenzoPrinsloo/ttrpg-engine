@@ -10,6 +10,7 @@ use crate::modules::draw::Draw;
 use crate::modules::encounters::Encounter;
 use crate::modules::generator::Generator;
 use crate::modules::markup::{self, DiceExpr};
+use crate::modules::persistence::SessionFile;
 use crate::modules::players::Player;
 use crate::modules::ratchets::{Effects, Outcome, Ratchet, RowHits};
 use crate::modules::tables::Table;
@@ -47,20 +48,19 @@ A player's own copy of a ratchet is named *player/ratchet*, as in **check** *ali
 // over it, drawing from the given `generator`. With `args` it runs them as a
 // single command and exits; otherwise it prompts until `quit` or end of
 // input. `original` is the config as its files have it, for `reset` to go
-// back to. `save` is handed everything after every command that changed
+// back to. `save` is handed the session after every command that changed
 // something, so quitting any way at all loses nothing.
-pub fn run(
+pub(crate) fn run(
     current: Tables,
     original: Tables,
     generator: Generator,
     args: &[String],
-    mut save: impl FnMut(&Tables),
+    mut save: impl FnMut(&SessionFile),
 ) {
     let mut session = Session::new(current, original, generator, io::stdout());
 
     if !args.is_empty() {
-        session.command(&args.join(" "));
-        session.save_if_changed(&mut save);
+        session.step(&args.join(" "), &mut save);
         return;
     }
 
@@ -79,8 +79,7 @@ pub fn run(
 
         match lines.next() {
             Some(Ok(line)) => {
-                let flow = session.command(&line);
-                session.save_if_changed(&mut save);
+                let flow = session.step(&line, &mut save);
 
                 if flow == Flow::Quit {
                     break;
@@ -118,7 +117,8 @@ struct Session<W> {
     // Every random choice the commands make comes from here.
     generator: Generator,
     // Whether a draw, check, push, pull, refill or reset reached anything
-    // since the last save.
+    // since the last save. Rolling dice is a change too, but `step` sees
+    // that from the generator.
     changed: bool,
     // Where the commands' output goes.
     out: W,
@@ -165,10 +165,17 @@ impl<W: Write> Session<W> {
         }
     }
 
-    fn save_if_changed(&mut self, save: &mut impl FnMut(&Tables)) {
-        if std::mem::take(&mut self.changed) {
-            save(&self.current);
+    // Runs the given `line`, then saves if it changed anything. Rolling dice
+    // counts, whatever came of the roll: the generator has moved on, and a
+    // restart has to carry on from where it got to.
+    fn step(&mut self, line: &str, save: &mut impl FnMut(&SessionFile)) -> Flow {
+        let before = self.generator.clone();
+        let flow = self.command(line);
+
+        if std::mem::take(&mut self.changed) || self.generator != before {
+            save(&SessionFile::capture(&self.current, &self.generator));
         }
+        flow
     }
 
     fn command(&mut self, line: &str) -> Flow {
@@ -259,8 +266,8 @@ impl<W: Write> Session<W> {
     }
 
     // `check <name>`: rolls a ratchet's check against its level, or each
-    // player's copy for `*/ratchet`. Only a hit is recorded, so a miss saves
-    // nothing.
+    // player's copy for `*/ratchet`. Only a hit is recorded, though a miss
+    // that rolled dice still saves, for the generator.
     fn check(&mut self, name: &str) {
         let Self {
             current,
@@ -878,6 +885,18 @@ mod tests {
         Ratchet::try_new(level, 0, Payoff::Check(check)).unwrap()
     }
 
+    // A ratchet at the given `level` whose check rolls `die` and hits at or
+    // over the level.
+    fn ratchet_rolling(die: &str, level: u32) -> Ratchet<Encounter> {
+        let row = CheckRow {
+            effect: Encounter::markup("gain Paranoid"),
+            uses: Uses::Unlimited,
+        };
+        let rows = Table::try_new(HashMap::from([(0..=100, (row, false))]), false).unwrap();
+        let check = Check::try_new(die.to_string(), Trigger::AtOrOver, rows).unwrap();
+        Ratchet::try_new(level, 0, Payoff::Check(check)).unwrap()
+    }
+
     // A player with their own copy of a ratchet called "fear".
     fn player() -> Player {
         Player {
@@ -1061,8 +1080,7 @@ mod tests {
 
     fn saves(session: &mut Quiet, line: &str) -> usize {
         let mut count = 0;
-        session.command(line);
-        session.save_if_changed(&mut |_: &Tables| count += 1);
+        session.step(line, &mut |_: &SessionFile| count += 1);
         count
     }
 
@@ -1076,19 +1094,71 @@ mod tests {
     }
 
     #[test]
-    fn looking_and_rolling_do_not_save() {
+    fn looking_does_not_save() {
         let mut session = session();
 
         for line in [
             "tables",
             "help",
-            "roll 2d6",
+            "effects bends",
             "render *x*",
+            "roll lots",
             "",
             "draw nothing-by-that-name",
         ] {
             assert_eq!(saves(&mut session, line), 0, "{line:?}");
         }
+    }
+
+    #[test]
+    fn rolling_dice_saves() {
+        let mut session = session();
+
+        for line in ["roll 2d6", "render [1d6] rats", "push bends 1d10"] {
+            assert_eq!(saves(&mut session, line), 1, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_check_that_misses_on_dice_still_saves() {
+        // A d4 never reaches level 5, so this check always misses.
+        let mut session = fresh(Tables {
+            ratchets: BTreeMap::from([("bends".to_string(), ratchet_rolling("1d4", 5))]),
+            ..Tables::default()
+        });
+
+        assert_eq!(saves(&mut session, "check bends"), 1);
+        assert!(hits(&session, "bends").is_empty());
+    }
+
+    // The session after `lines`, from a fresh one seeded with `seed`, as saved.
+    fn after(seed: u64, lines: &[&str]) -> String {
+        let current = session().current;
+        let mut session = Session::new(
+            current.clone(),
+            current,
+            Generator::seed_from_u64(seed),
+            io::sink(),
+        );
+        for line in lines {
+            session.step(line, &mut |_: &SessionFile| ());
+        }
+        let saved = SessionFile::capture(&session.current, &session.generator);
+        serde_json::to_string(&saved).unwrap()
+    }
+
+    #[test]
+    fn the_same_seed_and_commands_end_in_the_same_session() {
+        let lines = [
+            "draw encounters 3",
+            "draw artifacts",
+            "push */fear 1d10",
+            "roll 3d6",
+            "draw rumours",
+        ];
+
+        assert_eq!(after(7, &lines), after(7, &lines));
+        assert_ne!(after(7, &lines), after(8, &lines));
     }
 
     #[test]
@@ -1199,8 +1269,9 @@ mod tests {
     }
 
     #[test]
-    fn a_check_that_misses_saves_nothing() {
-        // 3 is under level 5, and this check only hits at or over it.
+    fn a_check_that_misses_without_dice_saves_nothing() {
+        // 3 is under level 5, and this check only hits at or over it. Its die
+        // is the constant 3, so nothing is rolled either.
         let mut session = fresh(Tables {
             ratchets: BTreeMap::from([("bends".to_string(), ratchet(5))]),
             ..Tables::default()
@@ -1253,17 +1324,19 @@ mod tests {
     fn a_push_that_cannot_be_done_moves_nothing_and_saves_nothing() {
         let mut session = session();
 
-        // No amount, an amount that is not dice, one that always rolls below
-        // 0, a name that is not a ratchet, and no name at all.
-        for line in [
-            "push bends",
-            "push bends lots",
-            "push bends 1d5-10",
-            "push rumours 3",
-            "push 3",
-        ] {
+        // No amount, an amount that is not dice, a name that is not a
+        // ratchet, and no name at all.
+        for line in ["push bends", "push bends lots", "push rumours 3", "push 3"] {
             assert_eq!(saves(&mut session, line), 0, "{line:?}");
         }
+        assert_eq!(level(&session, "bends"), 0);
+    }
+
+    #[test]
+    fn a_push_that_rolls_below_zero_moves_nothing_but_saves_the_roll() {
+        let mut session = session();
+
+        assert_eq!(saves(&mut session, "push bends 1d5-10"), 1);
         assert_eq!(level(&session, "bends"), 0);
     }
 
@@ -1416,10 +1489,12 @@ mod tests {
             ..Tables::default()
         });
 
-        // No such ratchet, two that share the prefix, and a roll below 0.
-        for line in ["push */nope 3", "push */fe 3", "push */fear 1d5-10"] {
+        // No such ratchet, and two that share the prefix.
+        for line in ["push */nope 3", "push */fe 3"] {
             assert_eq!(saves(&mut session, line), 0, "{line:?}");
         }
+        // A roll below 0 moves nothing, but the dice were rolled.
+        assert_eq!(saves(&mut session, "push */fear 1d5-10"), 1);
         assert_eq!(level(&session, "alice/fear"), 0);
     }
 
@@ -1434,8 +1509,8 @@ mod tests {
     }
 
     #[test]
-    fn a_crew_check_that_misses_everyone_saves_nothing() {
-        // Every check rolls 3, under these level 5 copies.
+    fn a_crew_check_that_misses_everyone_without_dice_saves_nothing() {
+        // Every check rolls the constant 3, under these level 5 copies.
         let steady = Player {
             ratchets: BTreeMap::from([("fear".to_string(), ratchet(5))]),
         };

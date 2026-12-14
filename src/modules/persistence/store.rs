@@ -187,6 +187,7 @@ mod tests {
         let config_hashes = BTreeMap::from([(key, "abc123".to_string())]);
         SessionFile {
             version,
+            generator: None,
             config_hashes,
             bags: BTreeMap::new(),
             tables: BTreeMap::new(),

@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-rand = "0.10.2"
+# `serde` saves a session's generator with it (docs/adr/0001).
+rand = { version = "0.10.2", features = ["serde"] }
 colored = "3.1.1"
 serde = { version = "1.0.229", features = ["derive"] }
 figment = { version = "0.10.19", features = ["toml"] }
