@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn test_parse_session() {
-        let json = serde_json::to_string(&session()).unwrap();
+        let json: String = serde_json::to_string(&session()).unwrap();
         let back: SessionFile = serde_json::from_str(&json).unwrap();
 
         assert_eq!(back.version, 1);

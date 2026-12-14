@@ -566,6 +566,7 @@ fn nth_mut<S>(entries: &mut BTreeMap<String, S>, index: usize) -> (&str, &mut S)
     (name, entry)
 }
 
+
 // The names `name_matches` gave as the given `indexes`.
 fn labels<'s, S>(
     entries: &'s BTreeMap<String, S>,
