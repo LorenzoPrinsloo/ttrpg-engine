@@ -11,7 +11,7 @@ use crate::modules::players::Player;
 use crate::modules::ratchets::Ratchet;
 use crate::modules::tables::Table;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub(crate) struct SessionFile {
     pub(crate) version: u32,
     // The generator as the last command left it, so a restart carries on

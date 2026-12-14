@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use crate::modules::config::Tables;
 use crate::modules::generator::Generator;
 use crate::modules::persistence::{
-    Header, Log, LogFile, PROGRAM, Position, Reason, Segment, SessionFile, SessionStore, StoreError,
+    Checkpoint, Entry, Header, Log, LogFile, PROGRAM, Position, Reason, Segment, SessionFile,
+    SessionStore, StoreError,
 };
 use crate::modules::shell::{self, Diverged};
 
@@ -41,17 +42,47 @@ pub(crate) enum OpenError {
 
 // Opens the session `name` over the given `original` config, from its file
 // and its log, as "On start" in docs/design/seeded-sessions.md has it. A new
-// session starts from the given `fresh` generator.
+// session starts from the given `fresh` generator. The log knows the
+// checkpoints in every segment, for `rewind` to reach.
 pub(crate) fn open(
     store: &SessionStore,
     name: &str,
     original: &Tables,
     fresh: Generator,
 ) -> Result<Opened, OpenError> {
+    let archives = store.archives(name)?;
+    let last = archives.last().copied().unwrap_or(0);
+    let Opened {
+        current,
+        generator,
+        log,
+        notes,
+    } = open_segment(store, name, original, fresh, last)?;
+
+    let carrying_on = log.segment().header.segment;
+    let (checkpoints, unread) = archived_checkpoints(store, name, &archives, carrying_on);
+    let log = log.with_archived(checkpoints);
+    let notes = [notes, unread].concat();
+    Ok(Opened {
+        current,
+        generator,
+        log,
+        notes,
+    })
+}
+
+// The segment the session carries on in: the one on disk, or a new one.
+// `archived` is the highest archived segment.
+fn open_segment(
+    store: &SessionStore,
+    name: &str,
+    original: &Tables,
+    fresh: Generator,
+    archived: u32,
+) -> Result<Opened, OpenError> {
     let saved = store.load(name)?;
     let log = store.read_log(name);
     let path = store.log_path(name)?;
-    let archived = store.last_archive(name)?;
 
     let placed = saved.as_ref().and_then(|saved| saved.log);
     let next = next_segment(archived, placed, &log);
@@ -136,7 +167,11 @@ fn carry_on(
         )));
     };
     let (current, generator) = shell::replay(saved, original, missed).map_err(Restart::unusable)?;
-    let replayed = match missed.len() {
+    let commands = missed
+        .iter()
+        .filter(|entry| matches!(entry, Entry::Command(_)))
+        .count();
+    let replayed = match commands {
         0 => None,
         1 => Some("replayed 1 command the last save missed".to_string()),
         count => Some(format!("replayed {count} commands the last save missed")),
@@ -190,6 +225,43 @@ fn from_log(
         log,
         notes,
     })
+}
+
+// The checkpoints in `name`'s archived segments, oldest first. The log on
+// disk counts too when the session is `carrying_on` in another segment: the
+// first change archives it. An archive that can't be read is left out, with a
+// note; a log that can't has had its note already.
+fn archived_checkpoints(
+    store: &SessionStore,
+    name: &str,
+    archives: &[u32],
+    carrying_on: u32,
+) -> (Vec<Checkpoint>, Vec<String>) {
+    let mut checkpoints = Vec::new();
+    let mut notes = Vec::new();
+    for archive in archives {
+        match store.read_archive(name, *archive) {
+            Ok(file) => checkpoints.extend(file.map(checkpoints_in).unwrap_or_default()),
+            Err(error) => notes.push(format!("{error}, so its checkpoints are left out")),
+        }
+    }
+
+    let replaced = store
+        .read_log(name)
+        .ok()
+        .flatten()
+        .filter(|file| file.segment.header.segment != carrying_on);
+    checkpoints.extend(replaced.map(checkpoints_in).unwrap_or_default());
+    (checkpoints, notes)
+}
+
+fn checkpoints_in(file: LogFile) -> Vec<Checkpoint> {
+    let LogFile { segment, cut: _ } = file;
+    segment
+        .entries
+        .into_iter()
+        .filter_map(Entry::into_checkpoint)
+        .collect()
 }
 
 // The given `segment` to carry on in, with a note if the last line of its
@@ -291,7 +363,7 @@ mod tests {
     use rand::SeedableRng;
 
     use super::*;
-    use crate::modules::persistence::{Entry, Record};
+    use crate::modules::persistence::{Command, Record};
 
     struct Fixture {
         // Held for its lifetime: the directory goes when it does.
@@ -354,13 +426,13 @@ mod tests {
         Position { segment, offset }
     }
 
-    fn entry(offset: usize, command: &str) -> Entry {
-        let command = command.to_string();
-        Entry {
+    fn entry(offset: usize, line: &str) -> Entry {
+        let line = line.to_string();
+        Entry::Command(Command {
             offset,
-            command,
+            line,
             state: String::new(),
-        }
+        })
     }
 
     // Whether the next change writes the whole segment, rather than

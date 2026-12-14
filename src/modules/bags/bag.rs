@@ -8,7 +8,7 @@ use crate::bags::math::greatest_common_denominator;
 use crate::modules::config::BagFile;
 use crate::modules::draw::Draw;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(
     try_from = "BagFile",
     into = "BagFile",

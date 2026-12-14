@@ -92,6 +92,27 @@ cannot rewind: replay differs from the log at 3 (roll 1d10)
 
 The second means the session no longer replays as it was played: the log was edited by hand, or the program has a bug worth reporting.
 
+### Checkpoints
+
+`checkpoint <name>` names the session as it stands, such as the end of a game night, so you can come back to it by that name later. The name is exactly what you typed:
+
+```text
+$ ttrpg-engine --session derelict checkpoint end of night 1
+checkpoint "end of night 1" at 14
+```
+
+`checkpoints` lists them all, oldest first, with when each was made. One in the current log also shows its number in `history`, where it appears as `── end of night 1`:
+
+```text
+$ ttrpg-engine --session derelict checkpoints
+  before the derelict  7 Dec 2026, 22:41
+  end of night 1       14 Dec 2026, 23:10  at 14
+```
+
+`rewind end of night 1` goes back to it from anywhere: after more commands, after other rewinds, even after a program update or an edited table, which `rewind N` can't cross. A checkpoint keeps a whole copy of the session, so nothing is replayed. A config file edited since then starts as the file has it, with a note. The log starts again at the checkpoint, and the one it replaces is kept, so a checkpoint you rewound past is still there to go forward to.
+
+A name can't be empty, a whole number (`rewind 3` means command 3), or one the session has used already.
+
 ### Segments
 
 A log starts afresh, and the old one is kept beside it, when:
@@ -244,12 +265,13 @@ A ratchet is saved with its level and the hits its check has recorded. Hits are 
 
 Players are the one exception to "the same shape as the TOML files". A player file only names its ratchets and where they start, while the session keeps each whole copy.
 
-A log is [JSON Lines](https://jsonlines.org/). The first line says which segment it is, the program version that wrote it, why it began, and the whole session as it began. Then there's a line for each command:
+A log is [JSON Lines](https://jsonlines.org/). The first line says which segment it is, the program version that wrote it, why it began, and the whole session as it began. Then there's a line for each command and each checkpoint:
 
 ```json
 {"segment":2,"program":"0.1.0","reason":"rewind","start":{"version":3,"generator":{"seed":42,"rng":{"s":[…]}},"…":"…"}}
-{"offset":1,"command":"draw encounters 3","state":"9f3c2a1be0d4471c"}
-{"offset":2,"command":"push alice/bends 1d10","state":"0b7e55d01c93a2f4"}
+{"kind":"command","offset":1,"line":"draw encounters 3","state":"9f3c2a1be0d4471c"}
+{"kind":"command","offset":2,"line":"push alice/bends 1d10","state":"0b7e55d01c93a2f4"}
+{"kind":"checkpoint","offset":3,"name":"end of night 1","made":"2026-12-14T23:10:00Z","session":{"version":3,"…":"…"}}
 ```
 
 A session file in format 2, from before sessions kept a generator and a log, still loads. It gets a fresh generator with a random seed, and its first log starts.

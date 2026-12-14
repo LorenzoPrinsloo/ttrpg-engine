@@ -36,17 +36,20 @@ sessions directory (default: platform data dir + `ttrpg-engine/sessions`).
   session draws everything from, saved with it along with its seed, which the
   shell shows so a player can start the same game again.
 - `src/modules/persistence/` – `SessionFile` (what is saved, `capture`/`restore`),
-  the command log (`Segment`, `Entry`, `Log`) and `SessionStore` (atomic save,
-  versioned load, log append and archive).
+  the command log (`Segment`, `Entry` — a `Command` or a `Checkpoint` — and
+  `Log`) and `SessionStore` (atomic save, versioned load, log append and
+  archive).
 - `src/modules/startup.rs` – opens a session from its file and log: carries the
-  log on, replays what the file missed, or begins a new segment.
+  log on, replays what the file missed, or begins a new segment. Hands the
+  log the checkpoints in archived segments.
 - `src/modules/shell.rs` – commands; after any command that changed state, hands
-  a callback the log entry and the session to save. Also `replay`, `history`
-  and `rewind`.
+  a callback the log entry and the session to save. Also `replay`, `history`,
+  `rewind`, `checkpoint` and `checkpoints`.
 - `src/main.rs` – wires config → `startup::open` → shell.
 
 The design behind seeds and the log is in `docs/design/seeded-sessions.md` and
-`docs/adr/0001-seeded-sessions-with-a-command-log.md`.
+`docs/adr/0001-seeded-sessions-with-a-command-log.md`; checkpoints are in
+`docs/design/checkpoints.md`.
 
 Behaviour that is easy to break:
 - A saved bag/table/ratchet is restored only if its file's fingerprint is
@@ -62,6 +65,10 @@ Behaviour that is easy to break:
   change, even if nothing else moved.
 - The log entry is written before the session file is saved, so a crash in
   between is replayed on the next start.
+- `checkpoint` is the only thing that reads the clock, and only for when the
+  checkpoint was made, which is shown and nothing else. Replay passes over
+  checkpoints; `rewind <name>` restores the checkpoint's copy of the session
+  rather than replaying, so it can cross segments.
 
 ## Rust rules
 

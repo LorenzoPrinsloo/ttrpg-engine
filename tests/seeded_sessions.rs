@@ -514,3 +514,80 @@ fn rewinding_a_segment_copied_back_in_never_overwrites_an_archive() {
             > 3
     );
 }
+
+#[test]
+fn a_checkpoint_from_before_a_new_program_version_can_be_gone_back_to() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+    play_game(config.path(), sessions.path(), &GAME[..3]);
+    let made = game(config.path(), sessions.path(), "checkpoint end of night 1");
+    let tables = game(config.path(), sessions.path(), "tables");
+    let next = game(config.path(), sessions.path(), GAME[3]);
+
+    // As if another version of the program had written the log.
+    let path = sessions.path().join("game.log");
+    let log = std::fs::read_to_string(&path).unwrap();
+    let version = format!(r#""program":"{}""#, env!("CARGO_PKG_VERSION"));
+    std::fs::write(&path, log.replace(&version, r#""program":"0.0.0""#)).unwrap();
+    // That log is only archived with the first change, but its checkpoint
+    // can be reached before then.
+    let listed = game(config.path(), sessions.path(), "checkpoints");
+    game(config.path(), sessions.path(), "roll 1d6");
+    let rewound = game(config.path(), sessions.path(), "rewind end of night 1");
+
+    assert_eq!(made, "checkpoint \"end of night 1\" at 4\n");
+    assert!(listed.starts_with("  end of night 1  "), "{listed}");
+    assert_eq!(rewound, "rewound to \"end of night 1\"\n");
+    assert_eq!(game(config.path(), sessions.path(), "tables"), tables);
+    assert_eq!(game(config.path(), sessions.path(), GAME[3]), next);
+}
+
+#[test]
+fn a_checkpoint_rewound_past_can_be_gone_forward_to() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+    play_game(config.path(), sessions.path(), &GAME[..1]);
+    game(config.path(), sessions.path(), "checkpoint the start");
+    for command in &GAME[1..3] {
+        game(config.path(), sessions.path(), command);
+    }
+    game(config.path(), sessions.path(), "checkpoint end of night 1");
+    let tables = game(config.path(), sessions.path(), "tables");
+
+    game(config.path(), sessions.path(), "rewind 1");
+    let back = history(config.path(), sessions.path());
+    game(config.path(), sessions.path(), "rewind end of night 1");
+
+    assert_eq!(back, "  1  draw loot 3\n");
+    assert_eq!(game(config.path(), sessions.path(), "tables"), tables);
+    let listed = game(config.path(), sessions.path(), "checkpoints");
+    let names: Vec<_> = listed
+        .lines()
+        .map(|line| line.split("  ").nth(1).unwrap())
+        .collect();
+    assert_eq!(names, ["the start", "end of night 1"], "{listed}");
+}
+
+#[test]
+fn a_one_shot_checkpoint_prints_only_its_answer() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+    play_game(config.path(), sessions.path(), &GAME[..1]);
+
+    let output = launch(
+        config.path(),
+        sessions.path(),
+        &in_game("checkpoint end of night 1"),
+    );
+
+    assert!(output.status.success());
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "checkpoint \"end of night 1\" at 2\n"
+    );
+}

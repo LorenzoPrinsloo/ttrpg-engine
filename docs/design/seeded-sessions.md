@@ -1,7 +1,8 @@
 # Seeded sessions and a command log
 
 Functional spec. Status: implemented, 2026-12-14. The decisions behind it are in
-[ADR 0001](../adr/0001-seeded-sessions-with-a-command-log.md).
+[ADR 0001](../adr/0001-seeded-sessions-with-a-command-log.md). Extended by
+[checkpoints](checkpoints.md), which changes the log's entry lines.
 
 ## Problem
 

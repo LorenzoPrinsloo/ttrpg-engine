@@ -3,6 +3,8 @@ use std::fmt::{self, Display};
 use std::io::{self, BufRead, Write};
 
 use colored::Colorize;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use crate::modules::bags::Bag;
 use crate::modules::config::Tables;
@@ -10,7 +12,9 @@ use crate::modules::draw::Draw;
 use crate::modules::encounters::Encounter;
 use crate::modules::generator::Generator;
 use crate::modules::markup::{self, DiceExpr};
-use crate::modules::persistence::{Entry, Log, Record, Segment, SessionFile};
+use crate::modules::persistence::{
+    Checkpoint, Command, Entry, Log, Position, Record, Segment, SessionFile,
+};
 use crate::modules::players::Player;
 use crate::modules::ratchets::{Effects, Outcome, Ratchet, RowHits};
 use crate::modules::tables::Table;
@@ -37,7 +41,9 @@ const HELP: &str = "\
 **roll** *2d6+3*      roll a dice expression
 **render** *markup*   preview a markup string
 **history**         the commands that changed this session, numbered
-**rewind** *n*        back to just after command n, or the start for 0
+**checkpoint** *name* name this point, to come back to with **rewind** *name*
+**checkpoints**     every checkpoint, with when it was made
+**rewind** *n|name*   back to just after entry n, 0 for the start, or to a checkpoint
 **seed**            the seed this session began from, for --seed to play it again
 **quit**            leave, as does ctrl-D
 
@@ -199,8 +205,8 @@ impl<W: Write> Session<W> {
     ) -> Flow {
         let line = line.trim();
 
-        // Commands on the log itself, which replay never sees: they are not
-        // recorded, so `command` doesn't know them.
+        // Commands on the log itself, which replay never runs, so `command`
+        // doesn't know them.
         match words(line) {
             ("history", _) => {
                 history(log.segment(), &mut self.out);
@@ -208,6 +214,14 @@ impl<W: Write> Session<W> {
             }
             ("rewind", rest) => {
                 self.rewind(rest, log, save);
+                return Flow::Continue;
+            }
+            ("checkpoint", name) => {
+                self.checkpoint(name, log, save);
+                return Flow::Continue;
+            }
+            ("checkpoints", _) => {
+                checkpoints(log, &TimeZone::system(), &mut self.out);
                 return Flow::Continue;
             }
             _ => {}
@@ -225,22 +239,37 @@ impl<W: Write> Session<W> {
         flow
     }
 
-    // `rewind <offset>`: back to just after the given offset, by replaying
-    // the segment from its start. Nothing is lost: the segment is archived as
-    // it was, and a new one carries on with the commands up to there.
+    // `rewind <offset>` or `rewind <name>`: back to an offset in the current
+    // segment, or to a checkpoint in any.
     fn rewind(
         &mut self,
         rest: &str,
         log: &mut Log,
         save: &mut impl FnMut(Record<'_>, &SessionFile),
     ) {
-        let Ok(offset) = rest.parse() else {
+        if rest.is_empty() {
             say!(
                 self.out,
-                "cannot rewind: give an offset from `history`, or 0 for the start"
+                "cannot rewind: give an offset from `history`, 0 for the start, or a checkpoint's name"
             );
             return;
-        };
+        }
+        // A checkpoint can't be named with a number, so this is never one.
+        match rest.parse() {
+            Ok(offset) => self.rewind_to(offset, log, save),
+            Err(_) => self.rewind_to_checkpoint(rest, log, save),
+        }
+    }
+
+    // Back to just after the given `offset`, by replaying the segment from
+    // its start. Nothing is lost: the segment is archived as it was, and a
+    // new one carries on with the entries up to there.
+    fn rewind_to(
+        &mut self,
+        offset: usize,
+        log: &mut Log,
+        save: &mut impl FnMut(Record<'_>, &SessionFile),
+    ) {
         let Segment { header, entries } = log.segment();
         let Some(kept) = entries.get(..offset) else {
             let end = entries.len();
@@ -256,15 +285,79 @@ impl<W: Write> Session<W> {
             }
         };
 
-        let what = kept
-            .last()
-            .map_or_else(|| "the start".to_string(), |entry| entry.command.clone());
+        let what = match kept.last() {
+            None => "the start".to_string(),
+            Some(Entry::Command(command)) => command.line.clone(),
+            Some(Entry::Checkpoint(checkpoint)) => format!("checkpoint {:?}", checkpoint.name),
+        };
 
         self.current = current;
         self.generator = generator;
         let (record, position) = log.rewind(offset);
         save(record, &self.capture().at(position));
         say!(self.out, "rewound to {offset} ({what})");
+    }
+
+    // Back to the checkpoint named `name`, in any segment. Its copy of the
+    // session, laid over the config as it is now, begins a new segment.
+    // Nothing is replayed, so neither another program version nor an edited
+    // file stands in the way.
+    fn rewind_to_checkpoint(
+        &mut self,
+        name: &str,
+        log: &mut Log,
+        save: &mut impl FnMut(Record<'_>, &SessionFile),
+    ) {
+        let Some(checkpoint) = log.find(name) else {
+            say!(
+                self.out,
+                "cannot rewind: no checkpoint {name:?}, `checkpoints` lists them"
+            );
+            return;
+        };
+
+        let held = checkpoint.session.clone();
+        let generator = held.generator.clone();
+        let (current, notes) = {
+            let mut current = self.original.clone();
+            let notes = held.restore(&mut current);
+            (current, notes)
+        };
+
+        self.current = current;
+        self.generator = generator;
+        let (record, position) = log.restart(self.capture());
+        save(record, &self.capture().at(position));
+
+        // Part of the answer: what the files changed since do to it.
+        for note in notes {
+            say!(self.out, "{note}");
+        }
+        say!(self.out, "rewound to {name:?}");
+    }
+
+    // `checkpoint <name>`: names the session as it stands, for `rewind
+    // <name>` to come back to from anywhere later. It changes nothing, but
+    // saves: the session's place in the log moves past it.
+    fn checkpoint(
+        &mut self,
+        name: &str,
+        log: &mut Log,
+        save: &mut impl FnMut(Record<'_>, &SessionFile),
+    ) {
+        // The only time the program reads the clock, for `checkpoints` to
+        // show. Replay never makes a checkpoint, so it never reads it.
+        let made = Timestamp::now();
+        let session = self.capture();
+
+        match log.checkpoint(name, made, session.clone()) {
+            Ok((record, position)) => {
+                save(record, &session.at(position));
+                let Position { segment: _, offset } = position;
+                say!(self.out, "checkpoint {name:?} at {offset}");
+            }
+            Err(error) => say!(self.out, "{error}"),
+        }
     }
 
     // The commands replay can run: those on the session's tables.
@@ -761,18 +854,23 @@ pub(crate) fn replay(
     let generator = start.generator.clone();
     let mut session = Session::new(current, original.clone(), generator, io::sink());
 
-    for Entry {
+    // A checkpoint changed nothing, so there is nothing to run for it.
+    let commands = entries.iter().filter_map(|entry| match entry {
+        Entry::Command(command) => Some(command),
+        Entry::Checkpoint(_) => None,
+    });
+    for Command {
         offset,
-        command,
+        line,
         state,
-    } in entries
+    } in commands
     {
-        session.command(command);
+        session.command(line);
         let replayed = session.capture().state();
         if replayed != *state {
             return Err(Diverged {
                 offset: *offset,
-                command: command.clone(),
+                command: line.clone(),
             });
         }
     }
@@ -794,21 +892,73 @@ fn words(line: &str) -> (&str, &str) {
     (head, rest.trim())
 }
 
-// `history`: the segment's commands, each by its offset.
+// `history`: the segment's commands and checkpoints, each by its offset.
 fn history(segment: &Segment, out: &mut impl Write) {
     let entries = &segment.entries;
     let width = entries
         .last()
-        .map_or(1, |entry| entry.offset.to_string().len());
+        .map_or(1, |entry| entry.offset().to_string().len());
 
-    for Entry {
-        offset,
-        command,
-        state: _,
-    } in entries
-    {
-        say!(out, "  {offset:>width$}  {command}");
+    for entry in entries {
+        match entry {
+            Entry::Command(Command {
+                offset,
+                line,
+                state: _,
+            }) => say!(out, "  {offset:>width$}  {line}"),
+            Entry::Checkpoint(Checkpoint {
+                offset,
+                name,
+                made: _,
+                session: _,
+            }) => say!(out, "  {offset:>width$}  ── {name}"),
+        }
     }
+}
+
+// `checkpoints`: every checkpoint the session has, oldest first, with when it
+// was made in the given `zone`. One in the current segment also has its
+// offset, as `history` numbers it.
+fn checkpoints(log: &Log, zone: &TimeZone, out: &mut impl Write) {
+    let checkpoints = log.checkpoints();
+    if checkpoints.is_empty() {
+        say!(out, "no checkpoints yet: `checkpoint <name>` makes one");
+        return;
+    }
+
+    let here: Vec<_> = log
+        .segment()
+        .checkpoints()
+        .map(|checkpoint| checkpoint.name.as_str())
+        .collect();
+    let width = checkpoints
+        .iter()
+        .map(|checkpoint| checkpoint.name.chars().count())
+        .max()
+        .unwrap_or(0);
+
+    for checkpoint in checkpoints {
+        let Checkpoint {
+            offset,
+            name,
+            made,
+            session: _,
+        } = checkpoint;
+        let when = when(*made, zone);
+        if here.contains(&name.as_str()) {
+            say!(out, "  {name:<width$}  {when:<18}  at {offset}");
+        } else {
+            say!(out, "  {name:<width$}  {when}");
+        }
+    }
+}
+
+// The given `made` as a player reads it, in the given `zone`: `14 Dec 2026,
+// 23:10`.
+fn when(made: Timestamp, zone: &TimeZone) -> String {
+    made.to_zoned_datetime(zone.clone())
+        .strftime("%-d %b %Y, %H:%M")
+        .to_string()
 }
 
 // `"artifacts 3"` splits into `("artifacts", 3)`; anything without a trailing
@@ -1288,11 +1438,32 @@ mod tests {
     // A seeded session that keeps what it says, and a log beginning where
     // it is.
     fn heard() -> (Session<Vec<u8>>, Log) {
-        let current = session().current;
+        let current = Tables {
+            hashes: hashes(),
+            ..session().current
+        };
         let generator = Generator::seed_from_u64(7);
         let session = Session::new(current.clone(), current, generator, Vec::new());
         let log = log(&session);
         (session, log)
+    }
+
+    // A fingerprint for every file the test session's config comes from, so
+    // a saved session restores over it as over a loaded one.
+    fn hashes() -> BTreeMap<String, String> {
+        let files = [
+            "bags/artifacts",
+            "tables/encounters",
+            "tables/rumours",
+            "ratchets/bends",
+            "ratchets/fear",
+            "players/alice",
+            "players/bob",
+        ];
+        files
+            .into_iter()
+            .map(|file| (format!("{file}.toml"), "0".repeat(16)))
+            .collect()
     }
 
     // The fingerprint of the given `session` as it stands.
@@ -1309,6 +1480,18 @@ mod tests {
         });
         let said = String::from_utf8(std::mem::take(&mut session.out)).unwrap();
         (saves, said)
+    }
+
+    // What each of the given `entries` is: a command as typed, or a
+    // checkpoint's name.
+    fn listed(entries: &[Entry]) -> Vec<&str> {
+        entries
+            .iter()
+            .map(|entry| match entry {
+                Entry::Command(command) => command.line.as_str(),
+                Entry::Checkpoint(checkpoint) => checkpoint.name.as_str(),
+            })
+            .collect()
     }
 
     const PLAYED: [&str; 4] = [
@@ -1340,8 +1523,7 @@ mod tests {
         assert_eq!(state(&session), states[2]);
         let Segment { header, entries } = log.segment();
         assert_eq!((header.segment, header.reason), (2, Reason::Rewind));
-        let commands: Vec<_> = entries.iter().map(|entry| entry.command.as_str()).collect();
-        assert_eq!(commands, PLAYED[..2]);
+        assert_eq!(listed(entries), PLAYED[..2]);
     }
 
     #[test]
@@ -1379,11 +1561,13 @@ mod tests {
         played(&mut session, &mut log);
         let before = state(&session);
 
-        let no_offset = "cannot rewind: give an offset from `history`, or 0 for the start";
+        let unknown = "cannot rewind: no checkpoint \"-1\", `checkpoints` lists them";
+        let nothing =
+            "cannot rewind: give an offset from `history`, 0 for the start, or a checkpoint's name";
         for (line, error) in [
             ("rewind 9", "cannot rewind to 9: the log ends at 4"),
-            ("rewind", no_offset),
-            ("rewind -1", no_offset),
+            ("rewind", nothing),
+            ("rewind -1", unknown),
         ] {
             let (saves, said) = hear(&mut session, &mut log, line);
 
@@ -1400,7 +1584,10 @@ mod tests {
         played(&mut session, &mut log);
         let before = state(&session);
         let mut tampered = log.segment().clone();
-        tampered.entries[1].state = "0".repeat(16);
+        let Entry::Command(command) = &mut tampered.entries[1] else {
+            panic!("the second entry is a command");
+        };
+        command.state = "0".repeat(16);
         let mut log = Log::written(tampered, 2);
 
         let (saves, said) = hear(&mut session, &mut log, "rewind 3");
@@ -1832,5 +2019,123 @@ mod tests {
 
         assert_eq!(level(&session, "alice/fear"), 0);
         assert_eq!(level(&session, "bob/fear"), 4);
+    }
+
+    #[test]
+    fn a_checkpoint_changes_nothing_but_saves_and_shows_in_history() {
+        let (mut session, mut log) = heard();
+        played(&mut session, &mut log);
+        let before = state(&session);
+
+        let (saves, said) = hear(&mut session, &mut log, "checkpoint end of night 1");
+
+        assert_eq!(said, "checkpoint \"end of night 1\" at 5\n");
+        assert_eq!(saves, 1);
+        assert_eq!(state(&session), before);
+        let (_, said) = hear(&mut session, &mut log, "history");
+        assert!(said.ends_with("  5  ── end of night 1\n"), "{said}");
+    }
+
+    #[test]
+    fn a_number_cannot_name_a_checkpoint() {
+        let (mut session, mut log) = heard();
+
+        let (saves, said) = hear(&mut session, &mut log, "checkpoint 3");
+
+        assert!(said.starts_with("cannot name a checkpoint \"3\""), "{said}");
+        assert_eq!(saves, 0);
+        assert!(log.segment().entries.is_empty());
+    }
+
+    #[test]
+    fn rewinding_to_a_checkpoint_gives_the_session_as_it_was_in_a_new_segment() {
+        let (mut session, mut log) = heard();
+        played(&mut session, &mut log);
+        hear(&mut session, &mut log, "checkpoint end of night 1");
+        let at_checkpoint = state(&session);
+        let (_, first) = hear(&mut session, &mut log, "roll 3d6");
+        hear(&mut session, &mut log, "push bends 2");
+
+        let (saves, said) = hear(&mut session, &mut log, "rewind end of night 1");
+
+        assert_eq!(said, "rewound to \"end of night 1\"\n");
+        assert_eq!(saves, 1);
+        assert_eq!(state(&session), at_checkpoint);
+        let Segment { header, entries } = log.segment();
+        assert_eq!((header.segment, header.reason), (2, Reason::Rewind));
+        assert!(entries.is_empty());
+        let (_, again) = hear(&mut session, &mut log, "roll 3d6");
+        assert_eq!(again, first);
+    }
+
+    #[test]
+    fn rewinding_to_an_unknown_checkpoint_changes_nothing() {
+        let (mut session, mut log) = heard();
+        played(&mut session, &mut log);
+        let before = state(&session);
+
+        let (saves, said) = hear(&mut session, &mut log, "rewind end of night 9");
+
+        assert_eq!(
+            said,
+            "cannot rewind: no checkpoint \"end of night 9\", `checkpoints` lists them\n"
+        );
+        assert_eq!(saves, 0);
+        assert_eq!(state(&session), before);
+    }
+
+    #[test]
+    fn rewinding_to_an_offset_passes_over_a_checkpoint() {
+        let (mut session, mut log) = heard();
+        played(&mut session, &mut log);
+        hear(&mut session, &mut log, "checkpoint end of night 1");
+        let at_checkpoint = state(&session);
+        hear(&mut session, &mut log, "roll 3d6");
+
+        let (_, said) = hear(&mut session, &mut log, "rewind 5");
+
+        assert_eq!(said, "rewound to 5 (checkpoint \"end of night 1\")\n");
+        assert_eq!(state(&session), at_checkpoint);
+        let expected = [&PLAYED[..], &["end of night 1"]].concat();
+        assert_eq!(listed(&log.segment().entries), expected);
+    }
+
+    // A time `minutes` after 08:00 UTC on 15 January 2027.
+    fn made(minutes: i64) -> Timestamp {
+        Timestamp::from_second(1_800_000_000 + minutes * 60).unwrap()
+    }
+
+    #[test]
+    fn checkpoints_are_listed_with_when_they_were_made_and_where() {
+        let start = session().capture();
+        let archived = vec![Checkpoint {
+            offset: 2,
+            name: "before the derelict".to_string(),
+            made: made(0),
+            session: start.clone(),
+        }];
+        let mut log = Log::begin(1, Reason::New, start.clone()).with_archived(archived);
+        log.checkpoint("end of night 1", made(90), start).unwrap();
+        let mut out = Vec::new();
+
+        checkpoints(&log, &TimeZone::UTC, &mut out);
+
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "  before the derelict  15 Jan 2027, 08:00\n  end of night 1       15 Jan 2027, 09:30  at 1\n"
+        );
+    }
+
+    #[test]
+    fn no_checkpoints_says_how_to_make_one() {
+        let session = session();
+        let mut out = Vec::new();
+
+        checkpoints(&log(&session), &TimeZone::UTC, &mut out);
+
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "no checkpoints yet: `checkpoint <name>` makes one\n"
+        );
     }
 }

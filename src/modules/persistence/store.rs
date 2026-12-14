@@ -113,19 +113,21 @@ impl SessionStore {
 
     // `None` when `name` has no log yet.
     pub(crate) fn read_log(&self, name: &str) -> Result<Option<LogFile>, StoreError> {
-        let path = self.log_path(name)?;
-        let Some(text) = contents(&path)? else {
-            return Ok(None);
-        };
-
-        LogFile::parse(&text)
-            .map(Some)
-            .map_err(|source| StoreError::Log { path, source })
+        read_segment(self.log_path(name)?)
     }
 
-    // The highest segment among `name`'s archived logs, 0 when there are
+    // `name`'s archived log for the given `segment`; `None` when there is
     // none.
-    pub(crate) fn last_archive(&self, name: &str) -> Result<u32, StoreError> {
+    pub(crate) fn read_archive(
+        &self,
+        name: &str,
+        segment: u32,
+    ) -> Result<Option<LogFile>, StoreError> {
+        read_segment(self.archive_path(name, segment)?)
+    }
+
+    // The segments `name` has archived logs for, in order.
+    pub(crate) fn archives(&self, name: &str) -> Result<Vec<u32>, StoreError> {
         let io = |source| StoreError::Io {
             path: self.dir.clone(),
             source,
@@ -133,22 +135,30 @@ impl SessionStore {
 
         let entries = match std::fs::read_dir(&self.dir) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
             Err(source) => return Err(io(source)),
         };
 
         let prefix = format!("{name}.");
-        entries
+        let file_names: Vec<_> = entries
             .map(|entry| entry.map(|entry| entry.file_name()).map_err(io))
-            .try_fold(0, |last, file_name| {
-                let segment = file_name?
-                    .to_str()
-                    .and_then(|file_name| file_name.strip_prefix(&prefix))
-                    .and_then(|rest| rest.strip_suffix(".log"))
-                    .and_then(|segment| segment.parse().ok())
-                    .unwrap_or(0);
-                Ok(last.max(segment))
-            })
+            .collect::<Result<_, _>>()?;
+        let segments = {
+            let mut segments: Vec<_> = file_names
+                .iter()
+                .filter_map(|file_name| {
+                    file_name
+                        .to_str()?
+                        .strip_prefix(&prefix)?
+                        .strip_suffix(".log")?
+                        .parse()
+                        .ok()
+                })
+                .collect();
+            segments.sort_unstable();
+            segments
+        };
+        Ok(segments)
     }
 
     // Writes what the given `record` adds to `name`'s log.
@@ -232,6 +242,18 @@ impl SessionStore {
 
 // The text of the file at `path`, `None` when there is no file yet: a new
 // session, not an error.
+// The log at the given `path`, current or archived; `None` when there is
+// none.
+fn read_segment(path: PathBuf) -> Result<Option<LogFile>, StoreError> {
+    let Some(text) = contents(&path)? else {
+        return Ok(None);
+    };
+
+    LogFile::parse(&text)
+        .map(Some)
+        .map_err(|source| StoreError::Log { path, source })
+}
+
 fn contents(path: &Path) -> Result<Option<String>, StoreError> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
@@ -324,7 +346,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::modules::persistence::log::{Log, Reason};
+    use crate::modules::persistence::log::{Command, Log, Reason};
 
     fn session(version: u32) -> SessionFile {
         let key = "bags/artifacts.toml".to_string();
@@ -357,13 +379,13 @@ mod tests {
 
     // An entry with no fingerprint: these check what the store writes, not
     // what replays.
-    fn entry(offset: usize, command: &str) -> Entry {
-        let command = command.to_string();
-        Entry {
+    fn entry(offset: usize, line: &str) -> Entry {
+        let line = line.to_string();
+        Entry::Command(Command {
             offset,
-            command,
+            line,
             state: String::new(),
-        }
+        })
     }
 
     fn commands(store: &SessionStore, name: &str) -> Vec<String> {
@@ -371,7 +393,10 @@ mod tests {
         file.segment
             .entries
             .into_iter()
-            .map(|entry| entry.command)
+            .map(|entry| match entry {
+                Entry::Command(command) => command.line,
+                Entry::Checkpoint(checkpoint) => checkpoint.name,
+            })
             .collect()
     }
 
@@ -427,7 +452,9 @@ mod tests {
         let archived = std::fs::read_to_string(dir.path().join("game.3.log")).unwrap();
         assert!(archived.contains("draw loot"), "{archived}");
         assert_eq!(commands(&store, "game"), ["roll 1d6"]);
-        assert_eq!(store.last_archive("game").unwrap(), 3);
+        assert_eq!(store.archives("game").unwrap(), [3]);
+        let archive = store.read_archive("game", 3).unwrap().unwrap();
+        assert_eq!(archive.segment.entries, [entry(1, "draw loot")]);
     }
 
     #[test]
@@ -446,7 +473,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(commands(&store, "game"), ["draw loot", "roll 1d6"]);
-        assert_eq!(store.last_archive("game").unwrap(), 0);
+        assert!(store.archives("game").unwrap().is_empty());
     }
 
     #[test]
@@ -464,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn only_this_sessions_archives_count() {
+    fn only_this_sessions_archives_count_in_order() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path());
         for file in [
@@ -477,8 +504,8 @@ mod tests {
             std::fs::write(dir.path().join(file), "").unwrap();
         }
 
-        assert_eq!(store.last_archive("game").unwrap(), 10);
-        assert_eq!(store.last_archive("new").unwrap(), 0);
+        assert_eq!(store.archives("game").unwrap(), [2, 10]);
+        assert!(store.archives("new").unwrap().is_empty());
     }
 
     #[test]
