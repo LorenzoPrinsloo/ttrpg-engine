@@ -6,7 +6,7 @@ pub use self::modules::{bags, config, encounters, markup, persistence, shell};
 
 use self::modules::generator::Generator;
 use self::modules::startup::{self, Opened};
-use self::persistence::{Record, SessionFile, SessionStore};
+use self::persistence::SessionStore;
 
 // The title, shown when the shell starts. Ends in a newline so a blank line
 // separates it from what was loaded.
@@ -85,25 +85,18 @@ fn main() {
         );
     }
 
-    shell::run(
-        current,
-        loaded,
-        generator,
-        log,
-        &args,
-        |record: Record<'_>, session: &SessionFile| {
-            // Reported but not fatal: the game in front of the user is still
-            // fine. The command was saved, and the next start finds the log
-            // behind and begins a new one.
-            if let Err(error) = store.record(&name, record) {
-                eprintln!("cannot record the command: {error}");
-            }
-            // Likewise, and the next save may well succeed.
-            if let Err(error) = store.save(&name, session) {
-                eprintln!("cannot save the session: {error}");
-            }
-        },
-    );
+    shell::run(current, loaded, generator, log, &args, |record, session| {
+        // Reported but not fatal: the game in front of the user is still
+        // fine. The session is still saved below, and the next start finds
+        // the log behind it and begins a new one.
+        if let Err(error) = store.record(&name, record) {
+            eprintln!("cannot record the command: {error}");
+        }
+        // Likewise, and the next save may well succeed.
+        if let Err(error) = store.save(&name, session) {
+            eprintln!("cannot save the session: {error}");
+        }
+    });
 }
 
 fn fail(error: impl std::fmt::Display) -> ! {
@@ -136,12 +129,7 @@ impl Options {
         let mut seed = None;
         let mut args = args.into_iter().peekable();
 
-        // Owned, so the flag can be taken off `args` while it is in hand.
-        while let Some((flag, written)) = args
-            .peek()
-            .and_then(|arg| Flag::parse(arg))
-            .map(|(flag, written)| (flag, written.map(str::to_string)))
-        {
+        while let Some((flag, written)) = args.peek().and_then(|arg| Flag::parse(arg)) {
             args.next();
             let value = match written {
                 Some(value) => value,
@@ -171,10 +159,11 @@ impl Options {
 
 impl Flag {
     // The flag the given `arg` is, as `--seed` or `--seed=7`, with its value
-    // when it is written in.
-    fn parse(arg: &str) -> Option<(Self, Option<&str>)> {
+    // when it is written in. Owned, so the flag can be taken off the
+    // arguments while it is in hand.
+    fn parse(arg: &str) -> Option<(Self, Option<String>)> {
         let (name, written) = match arg.split_once('=') {
-            Some((name, value)) => (name, Some(value)),
+            Some((name, value)) => (name, Some(value.to_string())),
             None => (arg, None),
         };
         let flag = match name {

@@ -10,7 +10,7 @@ use crate::modules::draw::Draw;
 use crate::modules::encounters::Encounter;
 use crate::modules::generator::Generator;
 use crate::modules::markup::{self, DiceExpr};
-use crate::modules::persistence::{Entry, Log, Position, Record, Segment, SessionFile};
+use crate::modules::persistence::{Entry, Log, Record, Segment, SessionFile};
 use crate::modules::players::Player;
 use crate::modules::ratchets::{Effects, Outcome, Ratchet, RowHits};
 use crate::modules::tables::Table;
@@ -20,11 +20,8 @@ use crate::modules::track::{Moved, Track};
 // tell when the output has gone, as when it is piped into `head`, so a
 // failed write is dropped where `println!` would panic.
 macro_rules! say {
-    ($out:expr) => {{
-        writeln!($out).ok();
-    }};
-    ($out:expr, $($arg:tt)*) => {{
-        writeln!($out, $($arg)*).ok();
+    ($($arg:tt)*) => {{
+        writeln!($($arg)*).ok();
     }};
 }
 
@@ -136,10 +133,10 @@ struct Session<W> {
     original: Tables,
     // Every random choice the commands make comes from here.
     generator: Generator,
-    // Whether a draw, check, push, pull, refill or reset reached anything
-    // since the last save, even if it left the session as it was, as
-    // refilling a full bag does. Anything else that moves the session, as
-    // rolling dice moves the generator, `step` sees from its fingerprint.
+    // Whether a draw, push, pull, refill or reset reached anything since the
+    // last save, even if it left the session as it was, as refilling a full
+    // bag does. Anything else that moves the session, as a check or a dice
+    // roll does, `step` sees from its fingerprint.
     changed: bool,
     // Where the commands' output goes.
     out: W,
@@ -221,15 +218,8 @@ impl<W: Write> Session<W> {
         let state = unplaced.state();
 
         if std::mem::take(&mut self.changed) || state != before {
-            let position = log.segment().next_position();
-            let Position { segment: _, offset } = position;
-            let command = line.to_string();
-            let entry = Entry {
-                offset,
-                command,
-                state,
-            };
-            save(log.push(entry), &unplaced.at(position));
+            let (record, position) = log.push(line, state);
+            save(record, &unplaced.at(position));
         }
         flow
     }
@@ -251,15 +241,13 @@ impl<W: Write> Session<W> {
             return;
         };
         let Segment { header, entries } = log.segment();
-        let end = entries.len();
-        if offset > end {
+        let Some(kept) = entries.get(..offset) else {
+            let end = entries.len();
             say!(self.out, "cannot rewind to {offset}: the log ends at {end}");
             return;
-        }
+        };
 
-        let kept = &entries[..offset];
-        let start = &header.start;
-        let (current, generator) = match replay(start, &self.original, kept) {
+        let (current, generator) = match replay(&header.start, &self.original, kept) {
             Ok(replayed) => replayed,
             Err(diverged) => {
                 say!(self.out, "cannot rewind: {diverged}");
@@ -361,18 +349,12 @@ impl<W: Write> Session<W> {
     }
 
     // `check <name>`: rolls a ratchet's check against its level, or each
-    // player's copy for `*/ratchet`. Only a hit is recorded, though a miss
-    // that rolled dice still saves, for the generator.
+    // player's copy for `*/ratchet`. Only a hit is counted on the ratchet,
+    // though a miss that rolled dice still saves, for the generator.
     fn check(&mut self, name: &str) {
         let ratchets = resolve_ratchets(&mut self.current, name, &mut self.out);
-        // Counted rather than `any`, which would stop at the first hit.
-        let recorded = ratchets
-            .into_iter()
-            .map(|(label, ratchet)| roll_check(label, ratchet, &mut self.generator, &mut self.out))
-            .filter(|recorded| *recorded)
-            .count();
-        if recorded > 0 {
-            self.changed = true;
+        for (label, ratchet) in ratchets {
+            roll_check(label, ratchet, &mut self.generator, &mut self.out);
         }
     }
 
@@ -839,25 +821,22 @@ fn split_count(rest: &str) -> (&str, usize) {
     }
 }
 
-// Rolls one ratchet's check and says how it went. Whether a hit was
-// recorded, for the caller to know to save.
+// Rolls one ratchet's check and says how it went.
 fn roll_check(
     label: Label<'_>,
     ratchet: &mut Ratchet<Encounter>,
     generator: &mut Generator,
     out: &mut impl Write,
-) -> bool {
+) {
     let name = label.to_string();
     let level = ratchet.level();
 
     match ratchet.check(generator) {
         Ok(Outcome::NoCheck) => {
             say!(out, "{name} has no check, its effects follow its level");
-            false
         }
         Ok(Outcome::Safe { roll }) => {
             say!(out, "{}: rolled {roll} against {level}, safe", name.red());
-            false
         }
         Ok(Outcome::Applied { roll, effect }) => {
             say!(
@@ -866,7 +845,6 @@ fn roll_check(
                 name.red(),
                 effect.resolve(generator)
             );
-            true
         }
         Ok(Outcome::Exhausted { roll, effect }) => {
             say!(
@@ -875,11 +853,9 @@ fn roll_check(
                 name.red(),
                 effect.resolve(generator)
             );
-            true
         }
         Err(error) => {
             say!(out, "{name}: {error}");
-            false
         }
     }
 }
@@ -1218,7 +1194,7 @@ mod tests {
     fn saves(session: &mut Quiet, line: &str) -> usize {
         let mut log = log(session);
         let mut count = 0;
-        session.step(line, &mut log, &mut |_: Record<'_>, _: &SessionFile| {
+        session.step(line, &mut log, &mut |_, _| {
             count += 1;
         });
         count
@@ -1226,7 +1202,7 @@ mod tests {
 
     // A log beginning where the given `session` is now.
     fn log<W: Write>(session: &Session<W>) -> Log {
-        Log::unwritten(Segment::new(1, Reason::New, session.capture()), 2)
+        Log::begin(1, Reason::New, session.capture())
     }
 
     #[test]
@@ -1287,7 +1263,7 @@ mod tests {
         );
         let mut log = log(&session);
         for line in lines {
-            session.step(line, &mut log, &mut |_: Record<'_>, _: &SessionFile| ());
+            session.step(line, &mut log, &mut |_, _| ());
         }
         let saved = session.capture();
         serde_json::to_string(&saved).unwrap()
@@ -1326,7 +1302,7 @@ mod tests {
     // said.
     fn hear(session: &mut Session<Vec<u8>>, log: &mut Log, line: &str) -> (usize, String) {
         let mut saves = 0;
-        session.step(line, log, &mut |_: Record<'_>, _: &SessionFile| {
+        session.step(line, log, &mut |_, _| {
             saves += 1;
         });
         let said = String::from_utf8(std::mem::take(&mut session.out)).unwrap();

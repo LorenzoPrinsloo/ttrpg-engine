@@ -236,11 +236,7 @@ fn another_program_version_begins_a_new_segment_and_keeps_the_old() {
     let version = format!(r#""program":"{}""#, env!("CARGO_PKG_VERSION"));
     std::fs::write(&path, log.replace(&version, r#""program":"0.0.0""#)).unwrap();
 
-    run(
-        config.path(),
-        sessions.path(),
-        &["--session", "game", "draw", "deck"],
-    );
+    game(config.path(), sessions.path(), "draw deck");
 
     let old = header(sessions.path(), "game.1.log");
     assert_eq!(old["program"], "0.0.0");
@@ -259,11 +255,7 @@ fn an_edited_config_file_begins_a_new_segment_and_keeps_the_old() {
     let edited = std::fs::read_to_string(&deck).unwrap() + "\n# edited\n";
     std::fs::write(&deck, edited).unwrap();
 
-    run(
-        config.path(),
-        sessions.path(),
-        &["--session", "game", "roll", "1d6"],
-    );
+    game(config.path(), sessions.path(), "roll 1d6");
 
     assert!(sessions.path().join("game.1.log").exists());
     assert_eq!(header(sessions.path(), "game.log")["reason"], "config");
@@ -279,11 +271,7 @@ fn a_session_saved_before_the_log_starts_one() {
     )
     .unwrap();
 
-    let output = launch(
-        config.path(),
-        sessions.path(),
-        &["--session", "game", "draw", "loot"],
-    );
+    let output = launch(config.path(), sessions.path(), &in_game("draw loot"));
 
     assert!(
         output.stderr.is_empty(),
@@ -305,11 +293,7 @@ fn a_cut_off_last_line_is_dropped_with_a_note_on_stderr_only() {
     let log = std::fs::read_to_string(&path).unwrap() + r#"{"offset":2,"comm"#;
     std::fs::write(&path, log).unwrap();
 
-    let output = launch(
-        config.path(),
-        sessions.path(),
-        &["--session", "game", "history"],
-    );
+    let output = launch(config.path(), sessions.path(), &in_game("history"));
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -320,16 +304,8 @@ fn a_cut_off_last_line_is_dropped_with_a_note_on_stderr_only() {
 
     // And the next change writes the log whole, rather than after the half
     // line.
-    run(
-        config.path(),
-        sessions.path(),
-        &["--session", "game", "roll", "1d6"],
-    );
-    let output = launch(
-        config.path(),
-        sessions.path(),
-        &["--session", "game", "history"],
-    );
+    game(config.path(), sessions.path(), "roll 1d6");
+    let output = launch(config.path(), sessions.path(), &in_game("history"));
     assert!(
         output.stderr.is_empty(),
         "{}",
@@ -348,11 +324,7 @@ fn a_log_that_cannot_be_used_begins_a_new_segment_with_a_note_on_stderr() {
     play_game(config.path(), sessions.path(), &["draw loot"]);
     std::fs::remove_file(sessions.path().join("game.log")).unwrap();
 
-    let output = launch(
-        config.path(),
-        sessions.path(),
-        &["--session", "game", "roll", "1d6"],
-    );
+    let output = launch(config.path(), sessions.path(), &in_game("roll 1d6"));
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -365,10 +337,15 @@ fn a_log_that_cannot_be_used_begins_a_new_segment_with_a_note_on_stderr() {
     assert_eq!(header(sessions.path(), "game.log")["reason"], "recovery");
 }
 
-fn game(config: &Path, sessions: &Path, command: &str) -> String {
+// The arguments for the given `command`, typed in the session "game".
+fn in_game(command: &str) -> Vec<&str> {
     let mut args = vec!["--session", "game"];
     args.extend(command.split(' '));
-    run(config, sessions, &args)
+    args
+}
+
+fn game(config: &Path, sessions: &Path, command: &str) -> String {
+    run(config, sessions, &in_game(command))
 }
 
 const REWOUND: [&str; 5] = [
@@ -453,11 +430,7 @@ fn commands_the_last_save_missed_are_replayed_with_a_note() {
 
     // As if the program stopped twice between writing the log and saving.
     std::fs::write(&file, before).unwrap();
-    let output = launch(
-        config.path(),
-        sessions.path(),
-        &["--session", "game", "tables"],
-    );
+    let output = launch(config.path(), sessions.path(), &in_game("tables"));
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stderr, "replayed 2 commands the last save missed\n");
@@ -484,11 +457,7 @@ fn a_log_with_no_session_file_opens_the_session_as_it_left_it() {
     .unwrap();
     let next = game(config.path(), played.path(), "draw deck");
 
-    let output = launch(
-        config.path(),
-        reported.path(),
-        &["--session", "game", "tables"],
-    );
+    let output = launch(config.path(), reported.path(), &in_game("tables"));
 
     assert!(
         output.stderr.is_empty(),

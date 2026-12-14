@@ -206,6 +206,13 @@ impl Log {
         }
     }
 
+    // A new segment, numbered `number`, beginning from `start`. Nothing is
+    // written until something changes.
+    pub(crate) fn begin(number: u32, reason: Reason, start: SessionFile) -> Self {
+        let segment = Segment::new(number, reason, start);
+        Self::unwritten(segment, number + 1)
+    }
+
     pub(crate) fn segment(&self) -> &Segment {
         &self.segment
     }
@@ -232,16 +239,25 @@ impl Log {
         (Record::Segment(segment), position)
     }
 
-    // Adds the given `entry`, and says what has to be written for it.
-    pub(crate) fn push(&mut self, entry: Entry) -> Record<'_> {
+    // Adds the given `command`, which left the session with fingerprint
+    // `state`, as the next entry. Says what has to be written for it, and
+    // where the session now is.
+    pub(crate) fn push(&mut self, command: &str, state: String) -> (Record<'_>, Position) {
         let Self {
             segment,
             next: _,
             unwritten,
         } = self;
-        segment.entries.push(entry);
+        let position = segment.next_position();
+        let offset = position.offset;
+        let command = command.to_string();
+        segment.entries.push(Entry {
+            offset,
+            command,
+            state,
+        });
 
-        if std::mem::take(unwritten) {
+        let record = if std::mem::take(unwritten) {
             Record::Segment(segment)
         } else {
             let pushed = segment
@@ -249,7 +265,8 @@ impl Log {
                 .last()
                 .expect("internal error: an entry was just pushed");
             Record::Entry(pushed)
-        }
+        };
+        (record, position)
     }
 }
 
@@ -362,17 +379,17 @@ mod tests {
 
     #[test]
     fn the_first_change_writes_a_new_segment_whole_and_the_next_appends() {
-        let mut log = Log::unwritten(Segment::new(1, Reason::New, segment().header.start), 2);
+        let mut log = Log::begin(1, Reason::New, segment().header.start);
 
-        let first = log.push(entry(1, "roll 1d6"));
+        let (first, _) = log.push("roll 1d6", String::new());
         assert!(matches!(first, Record::Segment(segment) if segment.entries.len() == 1));
-        let second = log.push(entry(2, "roll 1d6"));
+        let (second, position) = log.push("roll 1d6", String::new());
         assert!(matches!(second, Record::Entry(Entry { offset: 2, .. })));
         assert_eq!(
-            log.segment().next_position(),
+            position,
             Position {
                 segment: 1,
-                offset: 3
+                offset: 2
             }
         );
     }

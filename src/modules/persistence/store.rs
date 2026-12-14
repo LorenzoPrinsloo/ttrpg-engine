@@ -390,12 +390,10 @@ mod tests {
         let store = SessionStore::new(dir.path());
         let mut log = Log::unwritten(segment(1, &[]), 2);
 
-        store
-            .record("game", log.push(entry(1, "roll 1d6")))
-            .unwrap();
-        store
-            .record("game", log.push(entry(2, "roll 2d6")))
-            .unwrap();
+        let (record, _) = log.push("roll 1d6", String::new());
+        store.record("game", record).unwrap();
+        let (record, _) = log.push("roll 2d6", String::new());
+        store.record("game", record).unwrap();
 
         assert_eq!(commands(&store, "game"), ["roll 1d6", "roll 2d6"]);
         assert!(store.exists("game").unwrap());
@@ -407,10 +405,8 @@ mod tests {
         let store = SessionStore::new(dir.path());
         let mut log = Log::written(segment(1, &[]), 2);
 
-        let error = store
-            .record("game", log.push(entry(1, "roll 1d6")))
-            .unwrap_err()
-            .to_string();
+        let (record, _) = log.push("roll 1d6", String::new());
+        let error = store.record("game", record).unwrap_err().to_string();
 
         assert!(error.contains("game.log"), "{error}");
         assert!(store.read_log("game").unwrap().is_none());

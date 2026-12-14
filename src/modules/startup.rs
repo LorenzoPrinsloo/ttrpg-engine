@@ -57,38 +57,27 @@ pub(crate) fn open(
     let next = next_segment(archived, placed, &log);
 
     let Some(saved) = saved else {
-        return match log {
-            Ok(Some(file)) => from_log(file, original, next, path),
-            Ok(None) => {
-                let log = begin(original, &fresh, next, Reason::New);
-                Ok(Opened {
-                    current: original.clone(),
-                    generator: fresh,
-                    log,
-                    notes: Vec::new(),
-                })
-            }
-            Err(source) => Err(OpenError::Store { source }),
+        return match log? {
+            Some(file) => from_log(file, original, next, path),
+            None => Ok(begin(original.clone(), fresh, next, Reason::New)),
         };
     };
 
+    let carried = carry_on(&saved, log, original, next, &path);
     let generator = saved.generator.clone();
     let (current, restored) = {
         let mut current = original.clone();
-        let notes = saved.clone().restore(&mut current);
+        let notes = saved.restore(&mut current);
         (current, notes)
     };
 
-    let opened = match carry_on(&saved, log, original, next, &path) {
+    let opened = match carried {
         Ok(opened) => opened,
         Err(Restart { reason, note }) => {
-            let log = begin(&current, &generator, next, reason);
             let notes = note.into_iter().collect();
             Opened {
-                current,
-                generator,
-                log,
                 notes,
+                ..begin(current, generator, next, reason)
             }
         }
     };
@@ -140,14 +129,12 @@ fn carry_on(
             "it is segment {number}, the session file is in {saved}"
         )));
     }
-    if position.offset > end {
+    let Some(missed) = segment.entries.get(position.offset..) else {
         let saved = position.offset;
         return Err(Restart::unusable(format!(
             "it ends at {end}, the session file at {saved}"
         )));
-    }
-
-    let missed = &segment.entries[position.offset..];
+    };
     let (current, generator) = shell::replay(saved, original, missed).map_err(Restart::unusable)?;
     let replayed = match missed.len() {
         0 => None,
@@ -219,11 +206,16 @@ fn resume(segment: Segment, cut: bool, next: u32, path: &Path) -> (Log, Option<S
     (Log::unwritten(segment, next), Some(note))
 }
 
-// A new segment, numbered `number`, beginning from `current` and
-// `generator`. Nothing is written until something changes.
-fn begin(current: &Tables, generator: &Generator, number: u32, reason: Reason) -> Log {
-    let start = SessionFile::capture(current, generator);
-    Log::unwritten(Segment::new(number, reason, start), number + 1)
+// The given `current` and `generator` in a new segment, numbered `number`.
+fn begin(current: Tables, generator: Generator, number: u32, reason: Reason) -> Opened {
+    let start = SessionFile::capture(&current, &generator);
+    let log = Log::begin(number, reason, start);
+    Opened {
+        current,
+        generator,
+        log,
+        notes: Vec::new(),
+    }
 }
 
 // A number past every segment there has been: archived, on disk, or named by
@@ -358,6 +350,10 @@ mod tests {
 
     // An entry with no fingerprint, which no session has: replaying it
     // always differs.
+    fn at(segment: u32, offset: usize) -> Position {
+        Position { segment, offset }
+    }
+
     fn entry(offset: usize, command: &str) -> Entry {
         let command = command.to_string();
         Entry {
@@ -370,8 +366,8 @@ mod tests {
     // Whether the next change writes the whole segment, rather than
     // appending to the file on disk.
     fn unwritten(log: &mut Log) -> bool {
-        let offset = log.segment().next_position().offset;
-        matches!(log.push(entry(offset, "roll 1d6")), Record::Segment(_))
+        let (record, _) = log.push("roll 1d6", String::new());
+        matches!(record, Record::Segment(_))
     }
 
     #[test]
@@ -391,24 +387,11 @@ mod tests {
     fn a_session_carries_on_in_its_log() {
         let fixture = fixture();
         let segment = segment(&fixture.original, 1, 2);
-        played(
-            &fixture,
-            Some(Position {
-                segment: 1,
-                offset: 2,
-            }),
-            Some(&segment),
-        );
+        played(&fixture, Some(at(1, 2)), Some(&segment));
 
         let Opened { mut log, notes, .. } = open_game(&fixture);
 
-        assert_eq!(
-            log.segment().next_position(),
-            Position {
-                segment: 1,
-                offset: 3
-            }
-        );
+        assert_eq!(log.segment().next_position(), at(1, 3));
         assert!(notes.is_empty(), "{notes:?}");
         assert!(!unwritten(&mut log));
     }
@@ -429,14 +412,7 @@ mod tests {
         let fixture = fixture();
         let mut segment = segment(&fixture.original, 3, 2);
         segment.header.program = "0.0.0".to_string();
-        played(
-            &fixture,
-            Some(Position {
-                segment: 3,
-                offset: 2,
-            }),
-            Some(&segment),
-        );
+        played(&fixture, Some(at(3, 2)), Some(&segment));
 
         let Opened { log, notes, .. } = open_game(&fixture);
 
@@ -450,14 +426,7 @@ mod tests {
     fn a_changed_config_begins_a_new_segment() {
         let mut fixture = fixture();
         let segment = segment(&fixture.original, 1, 2);
-        played(
-            &fixture,
-            Some(Position {
-                segment: 1,
-                offset: 2,
-            }),
-            Some(&segment),
-        );
+        played(&fixture, Some(at(1, 2)), Some(&segment));
         let hashes = BTreeMap::from([("bags/loot.toml".to_string(), "abc".to_string())]);
         fixture.original.hashes = hashes;
 
@@ -476,14 +445,7 @@ mod tests {
             (Some(&other), "it is segment 2, the session file is in 1"),
         ] {
             let fixture = fixture();
-            played(
-                &fixture,
-                Some(Position {
-                    segment: 1,
-                    offset: 2,
-                }),
-                log,
-            );
+            played(&fixture, Some(at(1, 2)), log);
 
             let Opened { log, notes, .. } = open_game(&fixture);
 
@@ -500,14 +462,7 @@ mod tests {
     #[test]
     fn a_log_that_cannot_be_read_leaves_a_number_free_for_it() {
         let fixture = fixture();
-        played(
-            &fixture,
-            Some(Position {
-                segment: 1,
-                offset: 2,
-            }),
-            None,
-        );
+        played(&fixture, Some(at(1, 2)), None);
         let path = fixture.store.log_path("game").unwrap();
         std::fs::write(&path, "not a log\n").unwrap();
 
@@ -521,14 +476,7 @@ mod tests {
     fn a_cut_off_line_is_dropped_and_the_log_written_whole_next() {
         let fixture = fixture();
         let segment = segment(&fixture.original, 1, 2);
-        played(
-            &fixture,
-            Some(Position {
-                segment: 1,
-                offset: 2,
-            }),
-            Some(&segment),
-        );
+        played(&fixture, Some(at(1, 2)), Some(&segment));
         let path = fixture.store.log_path("game").unwrap();
         let mut log = std::fs::read_to_string(&path).unwrap();
         log.push_str(r#"{"offset":3,"comm"#);
@@ -547,14 +495,7 @@ mod tests {
         let fixture = fixture();
         // Their fingerprints are blank, which no session has.
         let segment = segment(&fixture.original, 1, 2);
-        played(
-            &fixture,
-            Some(Position {
-                segment: 1,
-                offset: 0,
-            }),
-            Some(&segment),
-        );
+        played(&fixture, Some(at(1, 0)), Some(&segment));
 
         let Opened { log, notes, .. } = open_game(&fixture);
 
