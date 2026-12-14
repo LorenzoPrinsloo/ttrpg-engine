@@ -1,6 +1,6 @@
 # ADR 0001: Seeded sessions with a write-ahead command log
 
-Status: proposed, 2026-12-14. Spec: [seeded sessions](../design/seeded-sessions.md).
+Status: accepted, 2026-12-14. Spec: [seeded sessions](../design/seeded-sessions.md).
 
 ## Context
 
@@ -13,9 +13,10 @@ opened and stepped through.
 ## Decision
 
 1. **One seeded generator per session.** It's `rand::rngs::Xoshiro256PlusPlus`,
-   saved with the session, and every random choice takes its numbers from it,
-   passed down as `&mut impl Rng`. A new session is seeded from the operating
-   system; `--seed` is for tests and bug reports.
+   saved with the session along with the seed it began from, and every random
+   choice takes its numbers from it, passed down as `&mut impl Rng`. A new
+   session takes a random seed from the operating system unless `--seed` gives
+   one. The player can always see the seed, so any game can be played again.
 2. **Log commands, not outcomes.** Each command that changed the session is
    appended to a write-ahead log before the session file is saved. Replay feeds
    the commands back through the same deterministic state machine:

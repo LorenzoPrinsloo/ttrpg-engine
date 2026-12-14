@@ -1,2 +1,4 @@
 /target
 .idea/
+# Claude Code worktrees: each is a whole checkout of its own.
+.claude/worktrees/

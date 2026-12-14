@@ -1,3 +1,5 @@
+use rand::Rng;
+
 // A collection of entries that yields one at random.
 //
 // Implemented by `Bag` and `Table`, which differ in whether a draw takes
@@ -5,7 +7,8 @@
 pub trait Draw {
     type Item;
 
-    fn draw(&mut self) -> Option<Self::Item>;
+    // Picks with the given `rng`, the session's generator.
+    fn draw(&mut self, rng: &mut impl Rng) -> Option<Self::Item>;
 
     // Puts every entry back in play.
     fn fill(&mut self);

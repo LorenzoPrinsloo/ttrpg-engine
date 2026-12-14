@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::ops::RangeInclusive;
 
-use rand::RngExt;
+use rand::{Rng, RngExt};
 use serde::{Deserialize, Serialize};
 
 use crate::modules::config::RowsFile;
@@ -134,12 +134,12 @@ where
 {
     type Item = T;
 
-    fn draw(&mut self) -> Option<Self::Item> {
+    fn draw(&mut self, rng: &mut impl Rng) -> Option<Self::Item> {
         if self.items.values().all(|v| !v.available) {
             return None;
         }
         loop {
-            let i = rand::rng().random_range(self.min..=self.max);
+            let i = rng.random_range(self.min..=self.max);
             if let Some((_, item)) = self
                 .items
                 .iter_mut()
@@ -181,12 +181,15 @@ where
 mod tests {
     use std::collections::HashSet;
 
+    use proptest::arbitrary::any;
     use proptest::collection::vec;
     use proptest::strategy::Strategy;
     use proptest::test_runner::Config;
     use proptest::{prop_assert, prop_assert_eq, proptest};
+    use rand::SeedableRng;
 
     use super::*;
+    use crate::modules::generator::Generator;
 
     // -- helpers ------------------------------------------------------------
 
@@ -245,7 +248,8 @@ mod tests {
     #[test]
     fn single_row_table() {
         let mut t = table(vec![(1..=100, "only")], false);
-        assert_eq!(t.draw(), Some("only".to_string()));
+        let mut rng = Generator::seed_from_u64(0);
+        assert_eq!(t.draw(&mut rng), Some("only".to_string()));
     }
 
     // -- draw: non-unique ----------------------------------------------------
@@ -253,16 +257,21 @@ mod tests {
     #[test]
     fn non_unique_draw_never_exhausts() {
         let mut t = table(vec![(1..=2, "a"), (3..=4, "b")], false);
+        let mut rng = Generator::seed_from_u64(0);
         for _ in 0..1000 {
-            assert!(t.draw().is_some(), "non-unique table must always yield");
+            assert!(
+                t.draw(&mut rng).is_some(),
+                "non-unique table must always yield"
+            );
         }
     }
 
     #[test]
     fn draw_yields_only_table_contents() {
         let mut t = table(vec![(1..=50, "a"), (51..=100, "b")], false);
+        let mut rng = Generator::seed_from_u64(0);
         for _ in 0..500 {
-            let item = t.draw().unwrap();
+            let item = t.draw(&mut rng).unwrap();
             assert!(
                 item == "a" || item == "b",
                 "drew a value not in the table: {item}"
@@ -283,8 +292,9 @@ mod tests {
             ],
             true,
         );
+        let mut rng = Generator::seed_from_u64(0);
         let mut seen = HashSet::new();
-        while let Some(item) = t.draw() {
+        while let Some(item) = t.draw(&mut rng) {
             assert!(
                 seen.insert(item.clone()),
                 "duplicate from unique table: {item}"
@@ -295,8 +305,12 @@ mod tests {
             4,
             "unique table must yield every item before exhausting"
         );
-        assert_eq!(t.draw(), None, "exhausted table must keep returning None");
-        assert_eq!(t.draw(), None);
+        assert_eq!(
+            t.draw(&mut rng),
+            None,
+            "exhausted table must keep returning None"
+        );
+        assert_eq!(t.draw(&mut rng), None);
     }
 
     // -- boundaries -----------------------------------------------------------
@@ -309,8 +323,9 @@ mod tests {
             vec![(78..=79, "a"), (80..=81, "b")], // offset, d100-style rows
         ] {
             let mut t = table(entries, true);
+            let mut rng = Generator::seed_from_u64(0);
             let mut n = 0;
-            while t.draw().is_some() {
+            while t.draw(&mut rng).is_some() {
                 n += 1;
                 assert!(n <= 2, "drew more items than the table holds");
             }
@@ -322,9 +337,10 @@ mod tests {
     fn gapped_table_still_terminates() {
         // rolls in 11..=89 hit no range; reroll loop must absorb them
         let mut t = table(vec![(1..=10, "a"), (90..=100, "b")], true);
-        assert!(t.draw().is_some());
-        assert!(t.draw().is_some());
-        assert_eq!(t.draw(), None);
+        let mut rng = Generator::seed_from_u64(0);
+        assert!(t.draw(&mut rng).is_some());
+        assert!(t.draw(&mut rng).is_some());
+        assert_eq!(t.draw(&mut rng), None);
     }
 
     // -- distribution (statistical) --------------------------------------------
@@ -333,9 +349,10 @@ mod tests {
     fn draw_respects_weights_roughly() {
         // 80/20 split over many draws from a fresh non-unique table
         let mut t = table(vec![(1..=80, "common"), (81..=100, "rare")], false);
+        let mut rng = Generator::seed_from_u64(0);
         let draws = 10_000;
         let commons = (0..draws)
-            .filter(|_| t.draw().as_deref() == Some("common"))
+            .filter(|_| t.draw(&mut rng).as_deref() == Some("common"))
             .count();
         let ratio = commons as f64 / draws as f64;
         assert!(
@@ -394,22 +411,24 @@ mod tests {
         }
 
         #[test]
-        fn every_draw_comes_from_one_of_the_rows(rows in rows()) {
+        fn every_draw_comes_from_one_of_the_rows(rows in rows(), seed in any::<u64>()) {
             let mut table = named(&rows, false);
+            let mut rng = Generator::seed_from_u64(seed);
             let names: HashSet<String> = rows.iter().map(|row| format!("{row:?}")).collect();
 
             for _ in 0..100 {
-                let drawn = table.draw().unwrap();
+                let drawn = table.draw(&mut rng).unwrap();
                 prop_assert!(names.contains(&drawn), "{drawn}");
             }
             prop_assert_eq!(table.remaining(), rows.len());
         }
 
         #[test]
-        fn a_unique_table_gives_each_row_once_then_runs_out(rows in rows()) {
+        fn a_unique_table_gives_each_row_once_then_runs_out(rows in rows(), seed in any::<u64>()) {
             let mut table = named(&rows, true);
+            let mut rng = Generator::seed_from_u64(seed);
 
-            let drawn: Vec<String> = std::iter::from_fn(|| table.draw()).collect();
+            let drawn: Vec<String> = std::iter::from_fn(|| table.draw(&mut rng)).collect();
             let distinct: HashSet<&String> = drawn.iter().collect();
 
             prop_assert_eq!(drawn.len(), rows.len());
@@ -423,14 +442,15 @@ mod tests {
         #![proptest_config(Config::with_cases(16))]
 
         #[test]
-        fn rows_come_up_in_proportion_to_their_width(rows in rows().prop_filter("needs two rows", |rows| rows.len() > 1)) {
+        fn rows_come_up_in_proportion_to_their_width(rows in rows().prop_filter("needs two rows", |rows| rows.len() > 1), seed in any::<u64>()) {
             let mut table = named(&rows, false);
+            let mut rng = Generator::seed_from_u64(seed);
             let draws = 20_000;
             let covered: u32 = rows.iter().map(|row| row.end() - row.start() + 1).sum();
 
             let mut counts: HashMap<String, u32> = HashMap::new();
             for _ in 0..draws {
-                *counts.entry(table.draw().unwrap()).or_default() += 1;
+                *counts.entry(table.draw(&mut rng).unwrap()).or_default() += 1;
             }
 
             for row in &rows {
