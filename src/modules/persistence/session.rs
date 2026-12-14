@@ -4,20 +4,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::bags::Bag;
 use crate::encounters::Encounter;
-use crate::modules::config::{Tables, hash_key};
+use crate::modules::config::{Tables, fingerprint, hash_key};
 use crate::modules::generator::Generator;
+use crate::modules::persistence::log::Position;
 use crate::modules::players::Player;
 use crate::modules::ratchets::Ratchet;
 use crate::modules::tables::Table;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct SessionFile {
     pub(crate) version: u32,
     // The generator as the last command left it, so a restart carries on
-    // with the next numbers rather than fresh ones. Format 2 files, from
-    // before a session kept one, have none.
-    #[serde(default)]
-    pub(crate) generator: Option<Generator>,
+    // with the next numbers rather than fresh ones. A format 2 file, from
+    // before a session kept one, starts a fresh one.
+    #[serde(default = "rand::make_rng")]
+    pub(crate) generator: Generator,
+    // Where in its log the session is. `None` in the start of a segment,
+    // and in a file from before sessions kept a log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) log: Option<Position>,
     pub(crate) config_hashes: BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) bags: BTreeMap<String, Bag<Encounter>>,
@@ -39,7 +44,8 @@ impl SessionFile {
 
     // What gets written to disk: everything in the given `current` as it
     // stands, with the fingerprints of the files it was loaded from, and the
-    // given `generator`.
+    // given `generator`. Its place in the log is the caller's to add, with
+    // `at`.
     pub(crate) fn capture(current: &Tables, generator: &Generator) -> Self {
         let Tables {
             bags,
@@ -51,13 +57,34 @@ impl SessionFile {
 
         Self {
             version: Self::VERSION,
-            generator: Some(generator.clone()),
+            generator: generator.clone(),
+            log: None,
             config_hashes: hashes.clone(),
             bags: bags.clone(),
             tables: tables.clone(),
             ratchets: ratchets.clone(),
             players: players.clone(),
         }
+    }
+
+    // The session as saved just after the given `position` in its log.
+    pub(crate) fn at(self, position: Position) -> Self {
+        Self {
+            log: Some(position),
+            ..self
+        }
+    }
+
+    // The fingerprint the log keeps of the session. Its place in the log is
+    // left out: replay can't know it in advance, and doesn't need to.
+    pub(crate) fn state(&self) -> String {
+        let unplaced = Self {
+            log: None,
+            ..self.clone()
+        };
+        let json = serde_json::to_vec(&unplaced)
+            .expect("internal error: a session file has only string keys to serialise");
+        fingerprint(&json)
     }
 
     // Lays the saved state over a freshly loaded config. A bag or table only
@@ -72,6 +99,7 @@ impl SessionFile {
         let Self {
             version: _,
             generator: _,
+            log: _,
             config_hashes,
             bags,
             tables,
@@ -235,7 +263,8 @@ mod tests {
 
         SessionFile {
             version: 1,
-            generator: None,
+            generator: rng(),
+            log: None,
             config_hashes: BTreeMap::from([
                 ("bags/artifacts.toml".to_string(), "abc123".to_string()),
                 ("tables/rumours.toml".to_string(), "def456".to_string()),

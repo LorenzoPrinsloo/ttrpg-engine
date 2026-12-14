@@ -1,15 +1,19 @@
 use std::ffi::OsString;
 use std::fmt;
-use std::io::{BufWriter, ErrorKind, Write};
-use std::path::PathBuf;
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use tempfile::NamedTempFile;
 
+use crate::modules::persistence::log::{Entry, LogError, LogFile, Record, Segment};
 use crate::modules::persistence::session::SessionFile;
 
-// Where sessions live on disk, one `<name>.json` per game. The directory is
-// handed in rather than looked up, so tests can point it anywhere.
+// Where sessions live on disk: `<name>.json` per game, its log beside it as
+// `<name>.log`, and the logs before that as `<name>.<segment>.log`. A name
+// can't hold a dot, so these never clash. The directory is handed in rather
+// than looked up, so tests can point it anywhere.
 pub(crate) struct SessionStore {
     dir: PathBuf,
 }
@@ -26,20 +30,50 @@ impl SessionStore {
         sessions_dir(std::env::var_os("MOTHERSHIP_SESSIONS"), dirs::data_dir()).map(Self::new)
     }
 
-    // The file a session name maps to. The name becomes part of a path, so
-    // only plain names get through: nothing like `../elsewhere`.
+    // The file a session name maps to.
     pub(crate) fn path(&self, name: &str) -> Result<PathBuf, StoreError> {
+        self.file(name, "json")
+    }
+
+    // The session's current log.
+    pub(crate) fn log_path(&self, name: &str) -> Result<PathBuf, StoreError> {
+        self.file(name, "log")
+    }
+
+    // The session's log for the given `segment`, once another has replaced
+    // it.
+    fn archive_path(&self, name: &str, segment: u32) -> Result<PathBuf, StoreError> {
+        self.file(name, &format!("{segment}.log"))
+    }
+
+    // The name becomes part of a path, so only plain names get through:
+    // nothing like `../elsewhere`.
+    fn file(&self, name: &str, extension: &str) -> Result<PathBuf, StoreError> {
         let plain = !name.is_empty()
             && name
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
 
         match plain {
-            true => Ok(self.dir.join(format!("{name}.json"))),
+            true => Ok(self.dir.join(format!("{name}.{extension}"))),
             false => Err(StoreError::Name {
                 name: name.to_string(),
             }),
         }
+    }
+
+    // Whether anything has been written for `name`: its file or its log.
+    pub(crate) fn exists(&self, name: &str) -> Result<bool, StoreError> {
+        for path in [self.path(name)?, self.log_path(name)?] {
+            let exists = path.try_exists().map_err(|source| StoreError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            if exists {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     // `None` when nothing has been saved under `name` yet: the first start of
@@ -50,11 +84,11 @@ impl SessionStore {
         let source = match std::fs::read_to_string(&path) {
             Ok(source) => source,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(StoreError::Io { path, error }),
+            Err(source) => return Err(StoreError::Io { path, source }),
         };
-        let json = |error| StoreError::Json {
+        let json = |source| StoreError::Json {
             path: path.clone(),
-            error,
+            source,
         };
 
         let header: Header = serde_json::from_str(&source).map_err(json)?;
@@ -69,14 +103,129 @@ impl SessionStore {
         serde_json::from_str(&source).map(Some).map_err(json)
     }
 
-    // Written to a temporary file beside the real one, flushed to disk, then
-    // renamed over it. The rename is atomic, so a save that fails part-way
-    // leaves the previous one intact rather than a truncated file.
     pub(crate) fn save(&self, name: &str, session: &SessionFile) -> Result<PathBuf, StoreError> {
         let path = self.path(name)?;
-        let io = |error| StoreError::Io {
+        let json = serde_json::to_vec_pretty(session).map_err(|source| StoreError::Json {
             path: path.clone(),
-            error,
+            source,
+        })?;
+
+        self.replace(&path, &json)?;
+        Ok(path)
+    }
+
+    // `None` when `name` has no log yet.
+    pub(crate) fn read_log(&self, name: &str) -> Result<Option<LogFile>, StoreError> {
+        let path = self.log_path(name)?;
+
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(source) => return Err(StoreError::Io { path, source }),
+        };
+
+        LogFile::parse(&text)
+            .map(Some)
+            .map_err(|source| StoreError::Log { path, source })
+    }
+
+    // The highest segment among `name`'s archived logs, 0 when there are
+    // none.
+    pub(crate) fn last_archive(&self, name: &str) -> Result<u32, StoreError> {
+        let io = |source| StoreError::Io {
+            path: self.dir.clone(),
+            source,
+        };
+
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
+            Err(source) => return Err(io(source)),
+        };
+
+        let prefix = format!("{name}.");
+        entries
+            .map(|entry| entry.map(|entry| entry.file_name()).map_err(io))
+            .try_fold(0, |last, file_name| {
+                let segment = file_name?
+                    .to_str()
+                    .and_then(|file_name| file_name.strip_prefix(&prefix))
+                    .and_then(|rest| rest.strip_suffix(".log"))
+                    .and_then(|segment| segment.parse().ok())
+                    .unwrap_or(0);
+                Ok(last.max(segment))
+            })
+    }
+
+    // Writes what the given `record` adds to `name`'s log.
+    pub(crate) fn record(&self, name: &str, record: Record<'_>) -> Result<(), StoreError> {
+        match record {
+            Record::Entry(entry) => self.append(name, entry),
+            Record::Segment(segment) => self.write_log(name, segment),
+        }
+    }
+
+    // One line, written and synced before the session file is saved: if the
+    // program stops in between, the next start finds the command in the log
+    // and replays it.
+    fn append(&self, name: &str, entry: &Entry) -> Result<(), StoreError> {
+        let path = self.log_path(name)?;
+        let io = |source| StoreError::Io {
+            path: path.clone(),
+            source,
+        };
+        let line = serde_json::to_string(entry).map_err(|source| StoreError::Json {
+            path: path.clone(),
+            source,
+        })?;
+
+        // Never created here: a log without its header line can't be read.
+        let mut file = OpenOptions::new().append(true).open(&path).map_err(io)?;
+        file.write_all(format!("{line}\n").as_bytes()).map_err(io)?;
+        file.sync_data().map_err(io)?;
+        Ok(())
+    }
+
+    // The log as the given `segment` has it. A log already there for another
+    // segment is archived first, under its own number; one that can't be
+    // read under the number before this one's, which `startup` keeps free
+    // for it.
+    fn write_log(&self, name: &str, segment: &Segment) -> Result<(), StoreError> {
+        let path = self.log_path(name)?;
+        let Segment { header, entries } = segment;
+
+        let current = match self.read_log(name) {
+            Ok(current) => current.map(|current| current.segment.header.segment),
+            Err(_) => Some(header.segment.saturating_sub(1)),
+        };
+        if let Some(current) = current.filter(|current| *current != header.segment) {
+            let archive = self.archive_path(name, current)?;
+            std::fs::rename(&path, &archive).map_err(|source| StoreError::Io {
+                path: archive,
+                source,
+            })?;
+        }
+
+        let lines = std::iter::once(serde_json::to_string(header))
+            .chain(entries.iter().map(serde_json::to_string))
+            .map(|line| line.map(|line| line + "\n"))
+            .collect::<Result<String, _>>()
+            .map_err(|source| StoreError::Json {
+                path: path.clone(),
+                source,
+            })?;
+
+        self.replace(&path, lines.as_bytes())?;
+        Ok(())
+    }
+
+    // Written to a temporary file beside the real one, flushed to disk, then
+    // renamed over it. The rename is atomic, so a write that fails part-way
+    // leaves the previous file intact rather than a truncated one.
+    fn replace(&self, path: &Path, contents: &[u8]) -> Result<(), StoreError> {
+        let io = |source| StoreError::Io {
+            path: path.to_path_buf(),
+            source,
         };
 
         std::fs::create_dir_all(&self.dir).map_err(io)?;
@@ -84,24 +233,10 @@ impl SessionStore {
         // Same directory as the target: a rename across filesystems is a copy,
         // and no longer atomic.
         let mut file = NamedTempFile::new_in(&self.dir).map_err(io)?;
-
-        // The writer borrows the file, so it has to be done with before the
-        // file is synced.
-        {
-            let mut writer = BufWriter::new(file.as_file_mut());
-            serde_json::to_writer_pretty(&mut writer, session).map_err(|error| {
-                StoreError::Json {
-                    path: path.clone(),
-                    error,
-                }
-            })?;
-            writer.flush().map_err(io)?;
-        }
-
+        file.write_all(contents).map_err(io)?;
         file.as_file().sync_all().map_err(io)?;
-        file.persist(&path).map_err(|failed| io(failed.error))?;
-
-        Ok(path)
+        file.persist(path).map_err(|failed| io(failed.error))?;
+        Ok(())
     }
 }
 
@@ -133,11 +268,15 @@ pub(crate) enum StoreError {
     },
     Io {
         path: PathBuf,
-        error: std::io::Error,
+        source: std::io::Error,
     },
     Json {
         path: PathBuf,
-        error: serde_json::Error,
+        source: serde_json::Error,
+    },
+    Log {
+        path: PathBuf,
+        source: LogError,
     },
     Version {
         path: PathBuf,
@@ -157,9 +296,10 @@ impl fmt::Display for StoreError {
                 f,
                 "{name:?} is not a session name, use letters, digits, `-` and `_`"
             ),
-            Self::Io { path, error } => write!(f, "{}: {error}", path.display()),
+            Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
             // serde_json's message already carries the line and column.
-            Self::Json { path, error } => write!(f, "{}: {error}", path.display()),
+            Self::Json { path, source } => write!(f, "{}: {source}", path.display()),
+            Self::Log { path, source } => write!(f, "{}: {source}", path.display()),
             Self::Version {
                 path,
                 found,
@@ -181,13 +321,15 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::modules::persistence::log::{Log, Reason};
 
     fn session(version: u32) -> SessionFile {
         let key = "bags/artifacts.toml".to_string();
         let config_hashes = BTreeMap::from([(key, "abc123".to_string())]);
         SessionFile {
             version,
-            generator: None,
+            generator: rand::make_rng(),
+            log: None,
             config_hashes,
             bags: BTreeMap::new(),
             tables: BTreeMap::new(),
@@ -198,6 +340,148 @@ mod tests {
 
     fn read(path: &Path) -> SessionFile {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    // A segment numbered `number` with the given `commands`.
+    fn segment(number: u32, commands: &[&str]) -> Segment {
+        let mut segment = Segment::new(number, Reason::New, session(SessionFile::VERSION));
+        for command in commands {
+            let entry = Entry {
+                offset: segment.next_position().offset,
+                command: command.to_string(),
+                state: String::new(),
+            };
+            segment.entries.push(entry);
+        }
+        segment
+    }
+
+    fn commands(store: &SessionStore, name: &str) -> Vec<String> {
+        let file = store.read_log(name).unwrap().unwrap();
+        file.segment
+            .entries
+            .into_iter()
+            .map(|entry| entry.command)
+            .collect()
+    }
+
+    #[test]
+    fn a_session_with_no_log_reads_as_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+
+        assert!(store.read_log("game").unwrap().is_none());
+        assert!(!store.exists("game").unwrap());
+    }
+
+    #[test]
+    fn a_segment_is_written_whole_and_entries_appended_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+        let mut log = Log::unwritten(segment(1, &[]));
+        let entry = |offset| {
+            let command = format!("roll {offset}d6");
+            Entry {
+                offset,
+                command,
+                state: String::new(),
+            }
+        };
+
+        store.record("game", log.push(entry(1))).unwrap();
+        store.record("game", log.push(entry(2))).unwrap();
+
+        assert_eq!(commands(&store, "game"), ["roll 1d6", "roll 2d6"]);
+        assert!(store.exists("game").unwrap());
+    }
+
+    #[test]
+    fn an_entry_is_never_appended_to_a_log_that_is_not_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+        let mut log = Log::written(segment(1, &[]));
+        let entry = Entry {
+            offset: 1,
+            command: "roll 1d6".to_string(),
+            state: String::new(),
+        };
+
+        let error = store
+            .record("game", log.push(entry))
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("game.log"), "{error}");
+        assert!(store.read_log("game").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_new_segment_archives_the_last_under_its_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+        store
+            .record("game", Record::Segment(&segment(3, &["draw loot"])))
+            .unwrap();
+
+        store
+            .record("game", Record::Segment(&segment(4, &["roll 1d6"])))
+            .unwrap();
+
+        let archived = std::fs::read_to_string(dir.path().join("game.3.log")).unwrap();
+        assert!(archived.contains("draw loot"), "{archived}");
+        assert_eq!(commands(&store, "game"), ["roll 1d6"]);
+        assert_eq!(store.last_archive("game").unwrap(), 3);
+    }
+
+    #[test]
+    fn the_same_segment_written_again_replaces_it_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+        store
+            .record("game", Record::Segment(&segment(3, &["draw loot"])))
+            .unwrap();
+
+        store
+            .record(
+                "game",
+                Record::Segment(&segment(3, &["draw loot", "roll 1d6"])),
+            )
+            .unwrap();
+
+        assert_eq!(commands(&store, "game"), ["draw loot", "roll 1d6"]);
+        assert_eq!(store.last_archive("game").unwrap(), 0);
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_read_is_archived_under_the_number_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+        std::fs::write(dir.path().join("game.log"), "not a log\n").unwrap();
+
+        store
+            .record("game", Record::Segment(&segment(5, &[])))
+            .unwrap();
+
+        let archived = std::fs::read_to_string(dir.path().join("game.4.log")).unwrap();
+        assert_eq!(archived, "not a log\n");
+    }
+
+    #[test]
+    fn only_this_sessions_archives_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path());
+        for file in [
+            "game.2.log",
+            "game.10.log",
+            "other.40.log",
+            "game.log",
+            "game.json",
+        ] {
+            std::fs::write(dir.path().join(file), "").unwrap();
+        }
+
+        assert_eq!(store.last_archive("game").unwrap(), 10);
+        assert_eq!(store.last_archive("new").unwrap(), 0);
     }
 
     #[test]

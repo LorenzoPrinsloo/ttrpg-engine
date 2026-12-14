@@ -55,4 +55,5 @@ pub use self::error::LoadError;
 pub use self::loader::{Tables, load};
 
 pub(crate) use self::file::{BagFile, PlayerFile, RatchetFile, RatchetStart, RowsFile};
+pub(crate) use self::hash::fingerprint;
 pub(crate) use self::loader::hash_key;

@@ -10,7 +10,7 @@ use crate::modules::draw::Draw;
 use crate::modules::encounters::Encounter;
 use crate::modules::generator::Generator;
 use crate::modules::markup::{self, DiceExpr};
-use crate::modules::persistence::SessionFile;
+use crate::modules::persistence::{Entry, Log, Record, Segment, SessionFile};
 use crate::modules::players::Player;
 use crate::modules::ratchets::{Effects, Outcome, Ratchet, RowHits};
 use crate::modules::tables::Table;
@@ -39,28 +39,31 @@ const HELP: &str = "\
 **reset** [*table*]   back to how its file has it, every table if none is named
 **roll** *2d6+3*      roll a dice expression
 **render** *markup*   preview a markup string
+**history**         the commands that changed this session, numbered
 **quit**            leave, as does ctrl-D
 
 A player's own copy of a ratchet is named *player/ratchet*, as in **check** *alice/bends*.
 **push**, **pull** and **check** also take \\*/*ratchet* for every player's copy, each rolled on its own.";
 
 // Runs a session over `current`: the config with any saved session laid
-// over it, drawing from the given `generator`. With `args` it runs them as a
-// single command and exits; otherwise it prompts until `quit` or end of
-// input. `original` is the config as its files have it, for `reset` to go
-// back to. `save` is handed the session after every command that changed
-// something, so quitting any way at all loses nothing.
+// over it, drawing from the given `generator` and adding to `log`. With
+// `args` it runs them as a single command and exits; otherwise it prompts
+// until `quit` or end of input. `original` is the config as its files have
+// it, for `reset` to go back to. `save` is handed what to add to the log and
+// the session to save after every command that changed something, so
+// quitting any way at all loses nothing.
 pub(crate) fn run(
     current: Tables,
     original: Tables,
     generator: Generator,
+    mut log: Log,
     args: &[String],
-    mut save: impl FnMut(&SessionFile),
+    mut save: impl FnMut(Record<'_>, &SessionFile),
 ) {
     let mut session = Session::new(current, original, generator, io::stdout());
 
     if !args.is_empty() {
-        session.step(&args.join(" "), &mut save);
+        session.step(&args.join(" "), &mut log, &mut save);
         return;
     }
 
@@ -79,7 +82,7 @@ pub(crate) fn run(
 
         match lines.next() {
             Some(Ok(line)) => {
-                let flow = session.step(&line, &mut save);
+                let flow = session.step(&line, &mut log, &mut save);
 
                 if flow == Flow::Quit {
                     break;
@@ -165,23 +168,44 @@ impl<W: Write> Session<W> {
         }
     }
 
-    // Runs the given `line`, then saves if it changed anything. Rolling dice
-    // counts, whatever came of the roll: the generator has moved on, and a
-    // restart has to carry on from where it got to.
-    fn step(&mut self, line: &str, save: &mut impl FnMut(&SessionFile)) -> Flow {
+    // Runs the given `line`, then, if it changed anything, adds it to `log`
+    // and saves. Rolling dice counts, whatever came of the roll: the
+    // generator has moved on, and a restart has to carry on from where it
+    // got to.
+    fn step(
+        &mut self,
+        line: &str,
+        log: &mut Log,
+        save: &mut impl FnMut(Record<'_>, &SessionFile),
+    ) -> Flow {
+        let line = line.trim();
+
+        // Commands on the log itself, which replay never sees: they are not
+        // recorded, so `command` doesn't know them.
+        if let ("history", _) = words(line) {
+            history(log.segment(), &mut self.out);
+            return Flow::Continue;
+        }
+
         let before = self.generator.clone();
         let flow = self.command(line);
 
         if std::mem::take(&mut self.changed) || self.generator != before {
-            save(&SessionFile::capture(&self.current, &self.generator));
+            let position = log.segment().next_position();
+            let unplaced = SessionFile::capture(&self.current, &self.generator);
+            let entry = Entry {
+                offset: position.offset,
+                command: line.to_string(),
+                state: unplaced.state(),
+            };
+            save(log.push(entry), &unplaced.at(position));
         }
         flow
     }
 
+    // The commands replay can run: those on the session's tables.
     fn command(&mut self, line: &str) -> Flow {
-        let line = line.trim();
-        let (head, rest) = line.split_once(' ').unwrap_or((line, ""));
-        let rest = rest.trim();
+        let (head, rest) = words(line);
 
         match head {
             "" => {}
@@ -693,6 +717,30 @@ fn draw_from(
 
 // `"artifacts 3"` splits into `("artifacts", 3)`; anything without a trailing
 // number keeps its whole text and draws once.
+// The command word of the given `line`, and the rest of it.
+fn words(line: &str) -> (&str, &str) {
+    let line = line.trim();
+    let (head, rest) = line.split_once(' ').unwrap_or((line, ""));
+    (head, rest.trim())
+}
+
+// `history`: the segment's commands, each by its offset.
+fn history(segment: &Segment, out: &mut impl Write) {
+    let entries = &segment.entries;
+    let width = entries
+        .last()
+        .map_or(1, |entry| entry.offset.to_string().len());
+
+    for Entry {
+        offset,
+        command,
+        state: _,
+    } in entries
+    {
+        say!(out, "  {offset:>width$}  {command}");
+    }
+}
+
 fn split_count(rest: &str) -> (&str, usize) {
     match rest.rsplit_once(' ') {
         Some((name, count)) => match count.parse() {
@@ -853,6 +901,7 @@ mod tests {
     use rand::SeedableRng;
 
     use super::*;
+    use crate::modules::persistence::Reason;
     use crate::modules::ratchets::{Check, CheckRow, Payoff, Trigger, Uses};
 
     fn bag() -> Bag<Encounter> {
@@ -1079,9 +1128,18 @@ mod tests {
     }
 
     fn saves(session: &mut Quiet, line: &str) -> usize {
+        let mut log = log(session);
         let mut count = 0;
-        session.step(line, &mut |_: &SessionFile| count += 1);
+        session.step(line, &mut log, &mut |_: Record<'_>, _: &SessionFile| {
+            count += 1;
+        });
         count
+    }
+
+    // A log beginning where the given `session` is now.
+    fn log(session: &Quiet) -> Log {
+        let start = SessionFile::capture(&session.current, &session.generator);
+        Log::unwritten(Segment::new(1, Reason::New, start))
     }
 
     #[test]
@@ -1140,8 +1198,9 @@ mod tests {
             Generator::seed_from_u64(seed),
             io::sink(),
         );
+        let mut log = log(&session);
         for line in lines {
-            session.step(line, &mut |_: &SessionFile| ());
+            session.step(line, &mut log, &mut |_: Record<'_>, _: &SessionFile| ());
         }
         let saved = SessionFile::capture(&session.current, &session.generator);
         serde_json::to_string(&saved).unwrap()

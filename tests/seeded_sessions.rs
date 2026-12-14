@@ -1,0 +1,372 @@
+// The binary end to end with seeded sessions and the command log: the same
+// seed gives the same game, a restart carries on where the generator got
+// to, and the log records what changed and begins anew when it must.
+use std::path::Path;
+use std::process::{Command, Output};
+
+// Draws that depend on every source of randomness: which marble, which row,
+// and the dice in the text.
+const LOOT: &str = "[[items]]\nratio = 0.5\ntext = 'a flare'\n\
+    [[items]]\nratio = 0.3\ntext = '[1d10] credits'\n\
+    [[items]]\nratio = 0.2\ntext = 'a pistol'\n";
+const DECK: &str = "[[rows]]\nrange = '1-30'\ntext = '[2d6] rats'\n\
+    [[rows]]\nrange = '31-60'\ntext = 'a derelict'\n\
+    [[rows]]\nrange = '61-100'\ntext = 'silence for [1d100] hours'\n";
+// A d4 never reaches level 10, so a check is always safe.
+const BENDS: &str = "level = 10\n\
+    [payoff.check]\ndie = '1d4'\ntrigger = 'at-or-over'\n\
+    [[payoff.check.rows]]\nrange = '1-10'\ntext = 'gain Paranoid'\n";
+
+fn setup() -> tempfile::TempDir {
+    let config = tempfile::tempdir().unwrap();
+    for (dir, file, text) in [
+        ("bags", "loot.toml", LOOT),
+        ("tables", "deck.toml", DECK),
+        ("ratchets", "bends.toml", BENDS),
+    ] {
+        std::fs::create_dir_all(config.path().join(dir)).unwrap();
+        std::fs::write(config.path().join(dir).join(file), text).unwrap();
+    }
+    config
+}
+
+fn launch(config: &Path, sessions: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ttrpg-engine"))
+        .args(args)
+        .env("MOTHERSHIP_TABLES", config)
+        .env("MOTHERSHIP_SESSIONS", sessions)
+        .output()
+        .unwrap()
+}
+
+// What the given one-shot command printed on stdout, having checked it
+// succeeded.
+fn run(config: &Path, sessions: &Path, args: &[&str]) -> String {
+    let output = launch(config, sessions, args);
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+// The commands a game runs, one process each, as someone at the table would.
+const GAME: [&[&str]; 5] = [
+    &["draw", "loot", "3"],
+    &["draw", "deck", "2"],
+    &["roll", "3d6"],
+    &["draw", "deck"],
+    &["draw", "loot", "2"],
+];
+
+// What each command of `GAME` printed, in a new session `name` started from
+// the given `seed`.
+fn play(config: &Path, sessions: &Path, name: &str, seed: &str) -> Vec<String> {
+    let mut printed = Vec::new();
+    for (index, command) in GAME.iter().enumerate() {
+        let mut args = vec!["--session", name];
+        // Only the first command seeds: after it, the session exists.
+        if index == 0 {
+            args.extend(["--seed", seed]);
+        }
+        args.extend(*command);
+        printed.push(run(config, sessions, &args));
+    }
+    printed
+}
+
+#[test]
+fn the_same_seed_plays_the_same_game() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+
+    let first = play(config.path(), sessions.path(), "first", "42");
+    let second = play(config.path(), sessions.path(), "second", "42");
+    let other = play(config.path(), sessions.path(), "other", "43");
+
+    assert_eq!(first, second);
+    assert_ne!(first, other);
+}
+
+#[test]
+fn a_seed_cannot_restart_a_session_that_exists() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+    run(
+        config.path(),
+        sessions.path(),
+        &["--session", "derelict", "draw", "loot"],
+    );
+    let saved = std::fs::read(sessions.path().join("derelict.json")).unwrap();
+
+    let output = launch(
+        config.path(),
+        sessions.path(),
+        &["--session", "derelict", "--seed", "42", "draw", "loot"],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("\"derelict\""), "{stderr}");
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        std::fs::read(sessions.path().join("derelict.json")).unwrap(),
+        saved
+    );
+}
+
+#[test]
+fn a_restart_carries_on_where_the_generator_got_to() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+
+    // One process per command, so the generator goes through a save and a
+    // load between each.
+    let restarted = play(config.path(), sessions.path(), "restarted", "7");
+
+    // The same commands in a single run, fed to the prompt.
+    let mut shell = Command::new(env!("CARGO_BIN_EXE_ttrpg-engine"))
+        .args(["--session", "single", "--seed", "7"])
+        .env("MOTHERSHIP_TABLES", config.path())
+        .env("MOTHERSHIP_SESSIONS", sessions.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let typed: String = GAME
+        .iter()
+        .map(|command| format!("{}\n", command.join(" ")))
+        .collect();
+    std::io::Write::write_all(&mut shell.stdin.take().unwrap(), typed.as_bytes()).unwrap();
+    let output = shell.wait_with_output().unwrap();
+    let transcript = String::from_utf8_lossy(&output.stdout);
+
+    // Each one-shot answer turns up, in order, in the single run's transcript.
+    let mut rest = transcript.as_ref();
+    for answer in &restarted {
+        let at = rest
+            .find(answer.as_str())
+            .unwrap_or_else(|| panic!("{answer:?} is not in what is left of\n{rest}"));
+        rest = &rest[at + answer.len()..];
+    }
+}
+
+#[test]
+fn a_session_saved_before_seeds_still_loads() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+    // Format 2: everything a session had then, and no generator.
+    std::fs::write(
+        sessions.path().join("old.json"),
+        r#"{"version": 2, "config_hashes": {}, "bags": {}, "tables": {}}"#,
+    )
+    .unwrap();
+
+    run(
+        config.path(),
+        sessions.path(),
+        &["--session", "old", "draw", "loot"],
+    );
+
+    let saved = std::fs::read_to_string(sessions.path().join("old.json")).unwrap();
+    assert!(saved.contains("\"version\": 3"), "{saved}");
+    assert!(saved.contains("\"generator\""), "{saved}");
+}
+
+// Runs each of `commands` as a one-shot command in session `game`, the first
+// seeded with 42.
+fn play_game(config: &Path, sessions: &Path, commands: &[&str]) {
+    for (index, command) in commands.iter().enumerate() {
+        let mut args = vec!["--session", "game"];
+        if index == 0 {
+            args.extend(["--seed", "42"]);
+        }
+        args.extend(command.split(' '));
+        run(config, sessions, &args);
+    }
+}
+
+fn history(config: &Path, sessions: &Path) -> String {
+    run(config, sessions, &["--session", "game", "history"])
+}
+
+fn header(sessions: &Path, file: &str) -> serde_json::Value {
+    let log = std::fs::read_to_string(sessions.join(file)).unwrap();
+    let first = log.lines().next().unwrap();
+    serde_json::from_str(first).unwrap()
+}
+
+#[test]
+fn history_lists_exactly_the_commands_that_changed_the_session() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+
+    play_game(
+        config.path(),
+        sessions.path(),
+        &[
+            "draw loot",
+            "tables",
+            "roll 1d10",
+            "help",
+            "dance",
+            "check bends",
+            "effects bends",
+            "draw   deck  ",
+        ],
+    );
+
+    assert_eq!(
+        history(config.path(), sessions.path()),
+        "  1  draw loot\n  2  roll 1d10\n  3  check bends\n  4  draw   deck\n"
+    );
+}
+
+#[test]
+fn history_of_a_new_session_writes_nothing() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+
+    assert_eq!(history(config.path(), sessions.path()), "");
+    assert!(std::fs::read_dir(sessions.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn another_program_version_begins_a_new_segment_and_keeps_the_old() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+    play_game(config.path(), sessions.path(), &["draw loot", "roll 1d10"]);
+    let path = sessions.path().join("game.log");
+    let log = std::fs::read_to_string(&path).unwrap();
+    let version = format!(r#""program":"{}""#, env!("CARGO_PKG_VERSION"));
+    std::fs::write(&path, log.replace(&version, r#""program":"0.0.0""#)).unwrap();
+
+    run(
+        config.path(),
+        sessions.path(),
+        &["--session", "game", "draw", "deck"],
+    );
+
+    let old = header(sessions.path(), "game.1.log");
+    assert_eq!(old["program"], "0.0.0");
+    let new = header(sessions.path(), "game.log");
+    assert_eq!(new["segment"], 2);
+    assert_eq!(new["reason"], "version");
+    assert_eq!(history(config.path(), sessions.path()), "  1  draw deck\n");
+}
+
+#[test]
+fn an_edited_config_file_begins_a_new_segment_and_keeps_the_old() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+    play_game(config.path(), sessions.path(), &["draw loot"]);
+    let deck = config.path().join("tables/deck.toml");
+    let edited = std::fs::read_to_string(&deck).unwrap() + "\n# edited\n";
+    std::fs::write(&deck, edited).unwrap();
+
+    run(
+        config.path(),
+        sessions.path(),
+        &["--session", "game", "roll", "1d6"],
+    );
+
+    assert!(sessions.path().join("game.1.log").exists());
+    assert_eq!(header(sessions.path(), "game.log")["reason"], "config");
+}
+
+#[test]
+fn a_session_saved_before_the_log_starts_one() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+    std::fs::write(
+        sessions.path().join("game.json"),
+        r#"{"version": 2, "config_hashes": {}, "bags": {}, "tables": {}}"#,
+    )
+    .unwrap();
+
+    let output = launch(
+        config.path(),
+        sessions.path(),
+        &["--session", "game", "draw", "loot"],
+    );
+
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let header = header(sessions.path(), "game.log");
+    assert_eq!(header["segment"], 1);
+    assert_eq!(header["reason"], "new");
+    assert_eq!(history(config.path(), sessions.path()), "  1  draw loot\n");
+}
+
+#[test]
+fn a_cut_off_last_line_is_dropped_with_a_note_on_stderr_only() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+    play_game(config.path(), sessions.path(), &["draw loot"]);
+    let path = sessions.path().join("game.log");
+    let log = std::fs::read_to_string(&path).unwrap() + r#"{"offset":2,"comm"#;
+    std::fs::write(&path, log).unwrap();
+
+    let output = launch(
+        config.path(),
+        sessions.path(),
+        &["--session", "game", "history"],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("game.log: the last line was cut off"),
+        "{stderr}"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "  1  draw loot\n");
+
+    // And the next change writes the log whole, rather than after the half
+    // line.
+    run(
+        config.path(),
+        sessions.path(),
+        &["--session", "game", "roll", "1d6"],
+    );
+    let output = launch(
+        config.path(),
+        sessions.path(),
+        &["--session", "game", "history"],
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "  1  draw loot\n  2  roll 1d6\n"
+    );
+}
+
+#[test]
+fn a_log_that_cannot_be_used_begins_a_new_segment_with_a_note_on_stderr() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+    play_game(config.path(), sessions.path(), &["draw loot"]);
+    std::fs::remove_file(sessions.path().join("game.log")).unwrap();
+
+    let output = launch(
+        config.path(),
+        sessions.path(),
+        &["--session", "game", "roll", "1d6"],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr
+            .contains("the session's log couldn't be used (it is missing), a new one starts here"),
+        "{stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("1d6 = "), "{stdout}");
+    assert_eq!(header(sessions.path(), "game.log")["reason"], "recovery");
+}

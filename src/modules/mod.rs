@@ -10,4 +10,5 @@ pub mod shell;
 pub mod tables;
 
 pub(crate) mod generator;
+pub(crate) mod startup;
 pub(crate) mod track;

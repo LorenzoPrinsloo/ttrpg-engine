@@ -5,7 +5,8 @@ use rand::SeedableRng;
 pub use self::modules::{bags, config, encounters, markup, persistence, shell};
 
 use self::modules::generator::Generator;
-use self::persistence::{SessionFile, SessionStore};
+use self::modules::startup::{self, Opened};
+use self::persistence::{Record, SessionFile, SessionStore};
 
 // The title, shown when the shell starts. Ends in a newline so a blank line
 // separates it from what was loaded.
@@ -34,7 +35,7 @@ fn main() {
         }
     };
 
-    let (root, mut loaded) = match config::load() {
+    let (root, loaded) = match config::load() {
         Ok(loaded) => loaded,
         Err(errors) => {
             for error in errors {
@@ -44,32 +45,31 @@ fn main() {
         }
     };
 
-    // A session that is there but will not load stops the start: carrying on
-    // with full tables would overwrite it on the first draw.
     let store = SessionStore::locate().unwrap_or_else(|error| fail(error));
-    let original = loaded.clone();
-    let saved = store.load(&name).unwrap_or_else(|error| fail(error));
 
     // A seed only starts a session: reseeding one that has been played would
     // make what it drew impossible to reproduce.
-    if seed.is_some() && saved.is_some() {
+    let exists = store.exists(&name).unwrap_or_else(|error| fail(error));
+    if seed.is_some() && exists {
         eprintln!("cannot seed session {name:?}: it already exists, pick a new --session name");
         std::process::exit(2);
     }
 
-    let generator = match (saved, seed) {
-        (Some(mut saved), _) => {
-            let generator = saved.generator.take();
-            for note in saved.restore(&mut loaded) {
-                eprintln!("{note}");
-            }
-            // A session saved before sessions kept a generator starts a fresh one.
-            generator.unwrap_or_else(rand::make_rng)
-        }
-        (None, Some(seed)) => Generator::seed_from_u64(seed),
-        // Seeded by the operating system, so each new session draws differently.
-        (None, None) => rand::make_rng(),
-    };
+    // Seeded by the operating system unless asked otherwise, so each new
+    // session draws differently.
+    let fresh = seed.map_or_else(rand::make_rng, Generator::seed_from_u64);
+
+    // A session that is there but will not load stops the start: carrying on
+    // with full tables would overwrite it on the first draw.
+    let Opened {
+        current,
+        generator,
+        log,
+        notes,
+    } = startup::open(&store, &name, &loaded, fresh).unwrap_or_else(|error| fail(error));
+    for note in notes {
+        eprintln!("{note}");
+    }
 
     // Only when there is a session to have: a one-shot command should print
     // nothing but its answer.
@@ -77,22 +77,28 @@ fn main() {
         println!("{SPLASH}");
         println!(
             "{} bags, {} tables, {} ratchets and {} players from {}, session {name:?}",
-            loaded.bags.len(),
-            loaded.tables.len(),
-            loaded.ratchets.len(),
-            loaded.players.len(),
+            current.bags.len(),
+            current.tables.len(),
+            current.ratchets.len(),
+            current.players.len(),
             root.display()
         );
     }
 
     shell::run(
+        current,
         loaded,
-        original,
         generator,
+        log,
         &args,
-        |session: &SessionFile| {
+        |record: Record<'_>, session: &SessionFile| {
             // Reported but not fatal: the game in front of the user is still
-            // fine, and the next save may well succeed.
+            // fine. The command was saved, and the next start finds the log
+            // behind and begins a new one.
+            if let Err(error) = store.record(&name, record) {
+                eprintln!("cannot record the command: {error}");
+            }
+            // Likewise, and the next save may well succeed.
             if let Err(error) = store.save(&name, session) {
                 eprintln!("cannot save the session: {error}");
             }

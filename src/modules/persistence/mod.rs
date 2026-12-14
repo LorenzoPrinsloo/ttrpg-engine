@@ -1,5 +1,9 @@
+mod log;
 mod session;
 mod store;
 
+pub(crate) use self::log::{
+    Entry, Header, Log, LogFile, PROGRAM, Position, Reason, Record, Segment,
+};
 pub(crate) use self::session::SessionFile;
-pub(crate) use self::store::SessionStore;
+pub(crate) use self::store::{SessionStore, StoreError};
