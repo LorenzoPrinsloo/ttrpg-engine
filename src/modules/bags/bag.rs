@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
 
-use rand::RngExt;
+use rand::{Rng, RngExt};
 use serde::{Deserialize, Serialize};
 
 use crate::bags::math::greatest_common_denominator;
@@ -19,8 +19,14 @@ use crate::modules::draw::Draw;
     )
 )]
 pub struct Bag<T> {
+    // Grouped by entry, in the order of `distributions`, and kept that way
+    // as marbles are drawn. The counts a session saves then rebuild exactly
+    // this bag, so a seeded draw after a restart picks what it would have
+    // picked without one.
     pub(crate) items: Vec<T>,
-    pub(crate) distributions: HashMap<T, f64>,
+    // A `BTreeMap` for its fixed order: a `HashMap` iterates in a different
+    // order in every run, and so would the marbles.
+    pub(crate) distributions: BTreeMap<T, f64>,
     // are items in this bag unique (Have only 1 available and should remove the chance of finding one when one is discovered)
     pub(crate) unique: bool,
 }
@@ -53,7 +59,7 @@ impl std::error::Error for BagError {}
 
 impl<T> Bag<T>
 where
-    T: Clone + Eq + std::hash::Hash,
+    T: Clone + Ord + std::hash::Hash,
 {
     // Fails rather than panics, because these ratios come from a file the
     // user edits by hand.
@@ -74,8 +80,11 @@ where
             return Err(BagError::Ratios(percent));
         }
 
-        let items: Vec<T> = match maybe_remaining_items {
-            Some(remaining_items) => Self::load_items_from_remaining(&remaining_items),
+        let distributions: BTreeMap<_, _> = distributions.into_iter().collect();
+        let items = match maybe_remaining_items {
+            Some(remaining_items) => {
+                Self::load_items_from_remaining(&distributions, &remaining_items)
+            }
             None => Self::starting_items(&distributions),
         };
 
@@ -86,14 +95,21 @@ where
         })
     }
 
-    fn load_items_from_remaining(remaining: &HashMap<T, usize>) -> Vec<T> {
-        remaining
-            .iter()
-            .flat_map(|(item, count)| std::iter::repeat_n(item.clone(), *count))
+    // Each entry's count from the given `remaining`, in the bag's order.
+    fn load_items_from_remaining(
+        distributions: &BTreeMap<T, f64>,
+        remaining: &HashMap<T, usize>,
+    ) -> Vec<T> {
+        distributions
+            .keys()
+            .flat_map(|item| {
+                let count = remaining.get(item).copied().unwrap_or(0);
+                std::iter::repeat_n(item.clone(), count)
+            })
             .collect()
     }
 
-    fn starting_items(distributions: &HashMap<T, f64>) -> Vec<T> {
+    fn starting_items(distributions: &BTreeMap<T, f64>) -> Vec<T> {
         let parts: Vec<_> = distributions
             .iter()
             .map(|(v, ratio)| {
@@ -122,16 +138,18 @@ where
 
 impl<T> Draw for Bag<T>
 where
-    T: Clone + Eq + std::hash::Hash,
+    T: Clone + Ord + std::hash::Hash,
 {
     type Item = T;
 
-    fn draw(&mut self) -> Option<Self::Item> {
+    fn draw(&mut self, rng: &mut impl Rng) -> Option<Self::Item> {
         if self.items.is_empty() {
             return None;
         }
-        let i = rand::rng().random_range(0..self.items.len());
-        let drawn = self.items.swap_remove(i);
+        let index = rng.random_range(0..self.items.len());
+        // `remove` rather than `swap_remove`, which would move the last
+        // marble into the gap and break up the grouping `items` keeps.
+        let drawn = self.items.remove(index);
 
         if self.unique {
             self.items.retain(|item| item != &drawn);
@@ -162,11 +180,14 @@ where
 mod tests {
     use std::collections::HashSet;
 
+    use proptest::arbitrary::any;
     use proptest::collection::vec;
     use proptest::strategy::Strategy;
     use proptest::{prop_assert, prop_assert_eq, proptest};
+    use rand::SeedableRng;
 
     use super::*;
+    use crate::modules::generator::Generator;
 
     fn copies<T: Eq>(bag: &Bag<T>, item: &T) -> usize {
         bag.items.iter().filter(|held| *held == item).count()
@@ -262,33 +283,36 @@ mod tests {
         }
 
         #[test]
-        fn drawing_a_bag_empty_returns_exactly_its_marbles(parts in parts_of_a_hundred()) {
+        fn drawing_a_bag_empty_returns_exactly_its_marbles(parts in parts_of_a_hundred(), seed in any::<u64>()) {
             let mut bag = Bag::try_new(ratios(&parts), None, false).unwrap();
             let marbles = sorted(&bag.items);
+            let mut rng = Generator::seed_from_u64(seed);
 
-            let drawn: Vec<String> = std::iter::from_fn(|| bag.draw()).collect();
+            let drawn: Vec<String> = std::iter::from_fn(|| bag.draw(&mut rng)).collect();
 
             prop_assert_eq!(sorted(&drawn), marbles);
             prop_assert_eq!(bag.remaining(), 0);
-            prop_assert!(bag.draw().is_none());
+            prop_assert!(bag.draw(&mut rng).is_none());
         }
 
         #[test]
-        fn each_draw_takes_exactly_one_marble_out(parts in parts_of_a_hundred()) {
+        fn each_draw_takes_exactly_one_marble_out(parts in parts_of_a_hundred(), seed in any::<u64>()) {
             let mut bag = Bag::try_new(ratios(&parts), None, false).unwrap();
             let start = bag.remaining();
+            let mut rng = Generator::seed_from_u64(seed);
 
             for taken in 1..=start {
-                bag.draw().unwrap();
+                bag.draw(&mut rng).unwrap();
                 prop_assert_eq!(bag.remaining(), start - taken);
             }
         }
 
         #[test]
-        fn a_unique_bag_never_repeats_an_item_before_a_refill(parts in parts_of_a_hundred()) {
+        fn a_unique_bag_never_repeats_an_item_before_a_refill(parts in parts_of_a_hundred(), seed in any::<u64>()) {
             let mut bag = Bag::try_new(ratios(&parts), None, true).unwrap();
+            let mut rng = Generator::seed_from_u64(seed);
 
-            let drawn: Vec<String> = std::iter::from_fn(|| bag.draw()).collect();
+            let drawn: Vec<String> = std::iter::from_fn(|| bag.draw(&mut rng)).collect();
             let distinct: HashSet<&String> = drawn.iter().collect();
 
             prop_assert_eq!(distinct.len(), drawn.len(), "{:?}", drawn);
@@ -296,16 +320,50 @@ mod tests {
         }
 
         #[test]
-        fn filling_a_bag_restores_its_starting_marbles(parts in parts_of_a_hundred(), draws in 0..50_usize) {
+        fn filling_a_bag_restores_its_starting_marbles(parts in parts_of_a_hundred(), draws in 0..50_usize, seed in any::<u64>()) {
             let mut bag = Bag::try_new(ratios(&parts), None, true).unwrap();
             let marbles = sorted(&bag.items);
+            let mut rng = Generator::seed_from_u64(seed);
 
             for _ in 0..draws {
-                bag.draw();
+                bag.draw(&mut rng);
             }
             bag.fill();
 
             prop_assert_eq!(sorted(&bag.items), marbles);
+        }
+
+        #[test]
+        fn the_same_seed_draws_the_same_marbles(parts in parts_of_a_hundred(), seed in any::<u64>()) {
+            // Two maps of the same ratios, which iterate in different orders.
+            let mut first = Bag::try_new(ratios(&parts), None, false).unwrap();
+            let mut second = Bag::try_new(ratios(&parts), None, false).unwrap();
+            let mut first_rng = Generator::seed_from_u64(seed);
+            let mut second_rng = Generator::seed_from_u64(seed);
+
+            let first_drawn: Vec<String> = std::iter::from_fn(|| first.draw(&mut first_rng)).collect();
+            let second_drawn: Vec<String> = std::iter::from_fn(|| second.draw(&mut second_rng)).collect();
+
+            prop_assert_eq!(first_drawn, second_drawn);
+        }
+
+        #[test]
+        fn a_bag_rebuilt_from_its_counts_draws_as_it_would_have(parts in parts_of_a_hundred(), draws in 0..20_usize, seed in any::<u64>()) {
+            let mut bag = Bag::try_new(ratios(&parts), None, false).unwrap();
+            let mut rng = Generator::seed_from_u64(seed);
+            for _ in 0..draws {
+                bag.draw(&mut rng);
+            }
+
+            // What a session saves: how many of each are left.
+            let remaining: HashMap<_, _> = bag.distributions.keys().map(|item| (item.clone(), copies(&bag, item))).collect();
+            let mut rebuilt = Bag::try_new(ratios(&parts), Some(remaining), false).unwrap();
+            let mut rebuilt_rng = rng.clone();
+
+            let drawn: Vec<String> = std::iter::from_fn(|| bag.draw(&mut rng)).collect();
+            let rebuilt_drawn: Vec<String> = std::iter::from_fn(|| rebuilt.draw(&mut rebuilt_rng)).collect();
+
+            prop_assert_eq!(drawn, rebuilt_drawn);
         }
 
         #[test]

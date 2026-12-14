@@ -62,24 +62,20 @@ impl From<Bag<Encounter>> for BagFile {
             distributions,
             unique,
         } = bag;
-        // HashMap order changes from run to run; sorted, an unchanged bag
+        // In text order, as `distributions` keeps them, so an unchanged bag
         // saves the same file every time.
-        let entries = {
-            let mut entries: Vec<_> = distributions
-                .into_iter()
-                .map(|(item, ratio)| {
-                    // Counted before the text moves out of the item.
-                    let remaining = Some(items.iter().filter(|held| **held == item).count());
-                    ItemEntry {
-                        ratio,
-                        text: item.raw_text,
-                        remaining,
-                    }
-                })
-                .collect();
-            entries.sort_by(|a, b| a.text.cmp(&b.text));
-            entries
-        };
+        let entries = distributions
+            .into_iter()
+            .map(|(item, ratio)| {
+                // Counted before the text moves out of the item.
+                let remaining = Some(items.iter().filter(|held| **held == item).count());
+                ItemEntry {
+                    ratio,
+                    text: item.raw_text,
+                    remaining,
+                }
+            })
+            .collect();
 
         Self {
             unique,

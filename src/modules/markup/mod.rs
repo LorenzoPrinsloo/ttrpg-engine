@@ -32,4 +32,4 @@ pub use self::node::Node;
 pub use self::parser::parse;
 pub use self::render::{render, render_nodes};
 
-pub(crate) use self::render::render_nodes_unrolled;
+pub(crate) use self::render::{render_nodes_unrolled, render_unrolled};

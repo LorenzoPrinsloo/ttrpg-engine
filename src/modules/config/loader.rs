@@ -212,8 +212,11 @@ fn name_of(path: &Path) -> Result<String, LoadError> {
 
 #[cfg(test)]
 mod tests {
+    use rand::SeedableRng;
+
     use super::*;
     use crate::modules::draw::Draw;
+    use crate::modules::generator::Generator;
     use crate::modules::ratchets::Payoff;
 
     #[test]
@@ -248,9 +251,15 @@ mod tests {
     fn an_embedded_newline_survives_but_a_trailing_one_does_not() {
         let mut loaded =
             tables("[[bags.notes.items]]\nratio = 1.0\ntext = '''\nfirst\nsecond\n'''").unwrap();
-        let drawn = loaded.bags.get_mut("notes").unwrap().draw().unwrap();
+        let mut rng = Generator::seed_from_u64(0);
+        let drawn = loaded
+            .bags
+            .get_mut("notes")
+            .unwrap()
+            .draw(&mut rng)
+            .unwrap();
 
-        assert_eq!(drawn.resolve(), "first\nsecond");
+        assert_eq!(drawn.resolve(&mut rng), "first\nsecond");
     }
 
     #[test]
@@ -569,7 +578,13 @@ mod tests {
         // on `colored`'s global switch, which the render tests turn on while
         // this one may be running. Equal to the untrimmed text's parse means
         // the trailing newline is gone too.
-        let drawn = loaded.bags.get_mut("artifacts").unwrap().draw().unwrap();
+        let mut rng = Generator::seed_from_u64(0);
+        let drawn = loaded
+            .bags
+            .get_mut("artifacts")
+            .unwrap()
+            .draw(&mut rng)
+            .unwrap();
         assert_eq!(drawn, Encounter::markup("**[3d1] Black Marble(s).**"));
     }
 }

@@ -1,15 +1,28 @@
 use colored::{Color, ColoredString, Colorize};
+use rand::Rng;
 
-use crate::markup::{Node, parse};
+use crate::markup::{DiceExpr, Node, parse};
 
-pub fn render(input: &str) -> String {
-    render_nodes(&parse(input))
+// Each `[...]` is rolled with the given `rng`.
+pub fn render(input: &str, rng: &mut impl Rng) -> String {
+    render_nodes(&parse(input), rng)
 }
 
-pub fn render_nodes(nodes: &[Node]) -> String {
+pub fn render_nodes(nodes: &[Node], rng: &mut impl Rng) -> String {
     let mut out = String::new();
-    write_nodes(nodes, Style::default(), DiceSpans::Rolled, &mut out);
+    write_nodes(
+        nodes,
+        Style::default(),
+        &mut |expr| expr.eval(rng).to_string(),
+        &mut out,
+    );
     out
+}
+
+// Like `render`, for the program's own text, which has nothing to roll: a
+// `[...]` in it is written out as it stands.
+pub(crate) fn render_unrolled(input: &str) -> String {
+    render_nodes_unrolled(&parse(input))
 }
 
 // Like `render_nodes`, but each `[...]` is written out rather than rolled:
@@ -17,15 +30,8 @@ pub fn render_nodes(nodes: &[Node]) -> String {
 // a number the table never saw.
 pub(crate) fn render_nodes_unrolled(nodes: &[Node]) -> String {
     let mut out = String::new();
-    write_nodes(nodes, Style::default(), DiceSpans::Written, &mut out);
+    write_nodes(nodes, Style::default(), &mut DiceExpr::to_string, &mut out);
     out
-}
-
-// What a `[...]` span renders as.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum DiceSpans {
-    Rolled,
-    Written,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -55,17 +61,17 @@ impl Style {
     }
 }
 
-fn write_nodes(nodes: &[Node], style: Style, dice: DiceSpans, out: &mut String) {
+// `dice` turns each `[...]` into its text: rolled, or written out.
+fn write_nodes(
+    nodes: &[Node],
+    style: Style,
+    dice: &mut impl FnMut(&DiceExpr) -> String,
+    out: &mut String,
+) {
     for node in nodes {
         match node {
             Node::Text(text) => out.push_str(&style.apply(text).to_string()),
-            Node::Dice(expr) => {
-                let text = match dice {
-                    DiceSpans::Rolled => expr.eval().to_string(),
-                    DiceSpans::Written => expr.to_string(),
-                };
-                out.push_str(&style.apply(&text).to_string());
-            }
+            Node::Dice(expr) => out.push_str(&style.apply(&dice(expr)).to_string()),
             Node::Bold(children) => write_nodes(
                 children,
                 Style {
@@ -108,13 +114,16 @@ fn write_nodes(nodes: &[Node], style: Style, dice: DiceSpans, out: &mut String) 
 
 #[cfg(test)]
 mod tests {
+    use rand::SeedableRng;
+
     use super::*;
+    use crate::modules::generator::Generator;
 
     // Tests assert against ANSI output, so colouring must not be turned off
     // by the environment `cargo test` happens to run in.
     fn render_colored(input: &str) -> String {
         colored::control::set_override(true);
-        render(input)
+        render(input, &mut Generator::seed_from_u64(0))
     }
 
     #[test]

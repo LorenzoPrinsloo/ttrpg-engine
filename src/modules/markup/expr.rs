@@ -1,6 +1,8 @@
 use std::fmt::{self, Display};
 use std::ops::RangeInclusive;
 
+use rand::Rng;
+
 use crate::encounters::Die;
 
 // Sanity caps, so `[9999999d9999999]` cannot be used as a resource bomb.
@@ -48,11 +50,11 @@ impl DiceExpr {
         Some(Self { terms })
     }
 
-    pub fn eval(&self) -> i64 {
+    pub fn eval(&self, rng: &mut impl Rng) -> i64 {
         self.terms
             .iter()
             .map(|(sign, term)| {
-                let value = i64::from(term.eval());
+                let value = i64::from(term.eval(rng));
                 match sign {
                     Sign::Add => value,
                     Sign::Sub => -value,
@@ -115,9 +117,9 @@ impl Term {
         within_caps.then_some(Self::Roll(die))
     }
 
-    fn eval(self) -> u32 {
+    fn eval(self, rng: &mut impl Rng) -> u32 {
         match self {
-            Self::Roll(die) => die.roll(),
+            Self::Roll(die) => die.roll(rng),
             Self::Const(value) => value,
         }
     }
@@ -142,11 +144,14 @@ mod tests {
         }
     }
 
+    use proptest::arbitrary::any;
     use proptest::collection::vec;
     use proptest::strategy::{Just, Strategy};
     use proptest::{prop_assert, prop_assert_eq, prop_oneof, proptest};
+    use rand::SeedableRng;
 
     use super::*;
+    use crate::modules::generator::Generator;
 
     fn roll(n: u32, sides: u32) -> (Sign, Term) {
         (Sign::Add, Term::Roll(Die { n, sides }))
@@ -212,16 +217,19 @@ mod tests {
 
     #[test]
     fn eval_sums_rolls_and_constants() {
-        // A d1 always rolls 1, so these totals are deterministic.
-        assert_eq!(DiceExpr::parse("3d1+2").unwrap().eval(), 5);
-        assert_eq!(DiceExpr::parse("2-5d1").unwrap().eval(), -3);
+        // A d1 always rolls 1, so these totals hold for any seed.
+        let mut rng = Generator::seed_from_u64(0);
+
+        assert_eq!(DiceExpr::parse("3d1+2").unwrap().eval(&mut rng), 5);
+        assert_eq!(DiceExpr::parse("2-5d1").unwrap().eval(&mut rng), -3);
     }
 
     #[test]
     fn eval_stays_within_range() {
         let expr = DiceExpr::parse("2d6+3").unwrap();
+        let mut rng = Generator::seed_from_u64(0);
         for _ in 0..100 {
-            assert!((5..=15).contains(&expr.eval()));
+            assert!((5..=15).contains(&expr.eval(&mut rng)));
         }
     }
 
@@ -276,8 +284,8 @@ mod tests {
 
     proptest! {
         #[test]
-        fn n_dice_always_land_between_n_and_n_times_the_sides(n in 1..=50_u32, sides in 1..=100_u32) {
-            let total = Die { n, sides }.roll();
+        fn n_dice_always_land_between_n_and_n_times_the_sides(n in 1..=50_u32, sides in 1..=100_u32, seed in any::<u64>()) {
+            let total = Die { n, sides }.roll(&mut Generator::seed_from_u64(seed));
 
             prop_assert!((n..=n * sides).contains(&total), "{}d{} rolled {}", n, sides, total);
         }
@@ -290,12 +298,13 @@ mod tests {
         }
 
         #[test]
-        fn an_expression_always_rolls_within_its_bounds(terms in terms()) {
+        fn an_expression_always_rolls_within_its_bounds(terms in terms(), seed in any::<u64>()) {
             let expression = DiceExpr::parse(&written(&terms)).unwrap();
             let (low, high) = bounds(&terms);
+            let mut rng = Generator::seed_from_u64(seed);
 
             for _ in 0..20 {
-                let total = expression.eval();
+                let total = expression.eval(&mut rng);
                 prop_assert!((low..=high).contains(&total), "{} rolled {}", written(&terms), total);
             }
         }

@@ -65,7 +65,10 @@ fn main() {
         );
     }
 
-    shell::run(loaded, original, &args, |current| {
+    // Seeded by the operating system, so each run draws differently.
+    let generator = rand::make_rng();
+
+    shell::run(loaded, original, generator, &args, |current| {
         // Reported but not fatal: the game in front of the user is still
         // fine, and the next save may well succeed.
         let session = SessionFile::capture(current);

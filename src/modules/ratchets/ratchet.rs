@@ -3,6 +3,7 @@ use std::fmt::{self, Debug, Display};
 use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::modules::config::RatchetFile;
@@ -56,7 +57,7 @@ impl<T> Ratchet<T> {
     // Rolls the check against the level and records a hit. The check itself
     // keeps no state, so whether a hit row still has uses left is decided
     // here, from the count before this hit.
-    pub(crate) fn check(&mut self) -> Result<Outcome<'_, T>, RatchetError> {
+    pub(crate) fn check(&mut self, rng: &mut impl Rng) -> Result<Outcome<'_, T>, RatchetError> {
         // Taken apart so the roll can borrow the payoff while the count is
         // updated: the borrow checker allows that for separate fields.
         let Self {
@@ -69,7 +70,7 @@ impl<T> Ratchet<T> {
             return Ok(Outcome::NoCheck);
         };
 
-        match check.roll(*level)? {
+        match check.roll(*level, rng)? {
             Roll::Safe { roll } => Ok(Outcome::Safe { roll }),
             Roll::Hit {
                 roll,
@@ -297,8 +298,8 @@ impl<T> Check<T> {
         }
     }
 
-    pub(crate) fn roll(&self, level: u32) -> Result<Roll<'_, T>, RatchetError> {
-        let total = self.die.eval();
+    pub(crate) fn roll(&self, level: u32, rng: &mut impl Rng) -> Result<Roll<'_, T>, RatchetError> {
+        let total = self.die.eval(rng);
         let roll = u32::try_from(total).map_err(|_| RatchetError::Negative(total))?;
 
         if self.trigger.check(roll, level) {
@@ -405,12 +406,20 @@ impl std::error::Error for RatchetError {}
 mod tests {
     use std::collections::HashMap;
 
+    use proptest::arbitrary::any;
     use proptest::strategy::{Just, Strategy};
     use proptest::{prop_assert, prop_oneof, proptest};
+    use rand::SeedableRng;
 
     use super::*;
+    use crate::modules::generator::Generator;
 
     // -- helpers ------------------------------------------------------------
+
+    // For checks whose die can only roll one number, where any seed will do.
+    fn rng() -> Generator {
+        Generator::seed_from_u64(0)
+    }
 
     // A check's rows that apply on every hit, none of them used.
     fn rows(entries: Vec<(RangeInclusive<u32>, &str)>) -> Table<CheckRow<String>> {
@@ -586,7 +595,7 @@ mod tests {
         let check = check("4", Trigger::AtOrUnder, vec![(1..=10, "gain 5 stress")]);
 
         assert_eq!(
-            check.roll(4).unwrap(),
+            check.roll(4, &mut rng()).unwrap(),
             Roll::Hit {
                 roll: 4,
                 range: &(1..=10),
@@ -600,7 +609,7 @@ mod tests {
     fn at_or_under_is_safe_on_a_roll_over_the_level() {
         let check = check("5", Trigger::AtOrUnder, vec![(1..=10, "gain 5 stress")]);
 
-        assert_eq!(check.roll(4).unwrap(), Roll::Safe { roll: 5 });
+        assert_eq!(check.roll(4, &mut rng()).unwrap(), Roll::Safe { roll: 5 });
     }
 
     #[test]
@@ -608,7 +617,7 @@ mod tests {
         let check = check("4", Trigger::AtOrOver, vec![(1..=10, "gain 5 stress")]);
 
         assert_eq!(
-            check.roll(4).unwrap(),
+            check.roll(4, &mut rng()).unwrap(),
             Roll::Hit {
                 roll: 4,
                 range: &(1..=10),
@@ -622,7 +631,7 @@ mod tests {
     fn at_or_over_is_safe_on_a_roll_under_the_level() {
         let check = check("3", Trigger::AtOrOver, vec![(1..=10, "gain 5 stress")]);
 
-        assert_eq!(check.roll(4).unwrap(), Roll::Safe { roll: 3 });
+        assert_eq!(check.roll(4, &mut rng()).unwrap(), Roll::Safe { roll: 3 });
     }
 
     #[test]
@@ -634,7 +643,7 @@ mod tests {
         );
 
         assert_eq!(
-            check.roll(10).unwrap(),
+            check.roll(10, &mut rng()).unwrap(),
             Roll::Hit {
                 roll: 7,
                 range: &(6..=10),
@@ -650,8 +659,8 @@ mod tests {
     fn a_check_hits_the_same_row_every_time_it_is_rolled() {
         let check = check("3", Trigger::AtOrUnder, vec![(1..=10, "gain Paranoid")]);
 
-        let first = check.roll(5).unwrap();
-        let second = check.roll(5).unwrap();
+        let first = check.roll(5, &mut rng()).unwrap();
+        let second = check.roll(5, &mut rng()).unwrap();
 
         assert_eq!(first, second);
     }
@@ -665,7 +674,7 @@ mod tests {
         )
         .unwrap();
 
-        let outcome = check.roll(5).unwrap();
+        let outcome = check.roll(5, &mut rng()).unwrap();
 
         assert!(matches!(outcome, Roll::Hit { roll: 3, .. }), "{outcome:?}");
     }
@@ -677,7 +686,7 @@ mod tests {
         let mut ratchet = ratchet(0, rows_with_uses(vec![(1..=10, "gain Paranoid", times(1))]));
 
         assert_eq!(
-            ratchet.check().unwrap(),
+            ratchet.check(&mut rng()).unwrap(),
             Outcome::Applied {
                 roll: 3,
                 effect: &"gain Paranoid".to_string(),
@@ -691,9 +700,12 @@ mod tests {
 
         // Each outcome borrows the ratchet, so it is looked at before the
         // next check.
-        assert!(matches!(ratchet.check().unwrap(), Outcome::Applied { .. }));
+        assert!(matches!(
+            ratchet.check(&mut rng()).unwrap(),
+            Outcome::Applied { .. }
+        ));
         assert_eq!(
-            ratchet.check().unwrap(),
+            ratchet.check(&mut rng()).unwrap(),
             Outcome::Exhausted {
                 roll: 3,
                 effect: &"gain Paranoid".to_string(),
@@ -706,7 +718,7 @@ mod tests {
         let mut ratchet = ratchet(0, rows_with_uses(vec![(1..=10, "gain 5 stress", times(2))]));
 
         let applied: Vec<_> = (0..3)
-            .map(|_| matches!(ratchet.check().unwrap(), Outcome::Applied { .. }))
+            .map(|_| matches!(ratchet.check(&mut rng()).unwrap(), Outcome::Applied { .. }))
             .collect();
 
         assert_eq!(applied, vec![true, true, false]);
@@ -717,7 +729,7 @@ mod tests {
         let mut ratchet = ratchet(0, rows(vec![(1..=10, "gain 5 stress")]));
 
         for _ in 0..5 {
-            let outcome = ratchet.check().unwrap();
+            let outcome = ratchet.check(&mut rng()).unwrap();
 
             assert!(matches!(outcome, Outcome::Applied { .. }), "{outcome:?}");
         }
@@ -728,7 +740,7 @@ mod tests {
         let mut ratchet = ratchet(0, rows_with_uses(vec![(1..=10, "gain Paranoid", times(1))]));
 
         for _ in 0..3 {
-            ratchet.check().unwrap();
+            ratchet.check(&mut rng()).unwrap();
         }
 
         assert_eq!(ratchet.triggered_effects_count, BTreeMap::from([(1, 3)]));
@@ -738,17 +750,20 @@ mod tests {
     fn a_safe_roll_records_nothing() {
         let mut ratchet = ratchet(5, rows(vec![(1..=10, "gain 5 stress")]));
 
-        assert_eq!(ratchet.check().unwrap(), Outcome::Safe { roll: 3 });
+        assert_eq!(
+            ratchet.check(&mut rng()).unwrap(),
+            Outcome::Safe { roll: 3 }
+        );
         assert!(ratchet.triggered_effects_count.is_empty());
     }
 
     #[test]
     fn clearing_a_ratchet_lets_a_used_up_row_apply_again() {
         let mut ratchet = ratchet(0, rows_with_uses(vec![(1..=10, "gain Paranoid", times(1))]));
-        ratchet.check().unwrap();
+        ratchet.check(&mut rng()).unwrap();
 
         ratchet.clear();
-        let outcome = ratchet.check().unwrap();
+        let outcome = ratchet.check(&mut rng()).unwrap();
 
         assert!(matches!(outcome, Outcome::Applied { .. }), "{outcome:?}");
     }
@@ -801,7 +816,7 @@ mod tests {
     #[test]
     fn moving_the_level_keeps_the_hits() {
         let mut ratchet = ratchet(0, rows(vec![(1..=10, "gain 5 stress")]));
-        ratchet.check().unwrap();
+        ratchet.check(&mut rng()).unwrap();
 
         ratchet.push(4);
         ratchet.pull(2);
@@ -853,20 +868,21 @@ mod tests {
         let thresholds = Thresholds::try_new(vec![(3, "gain 5 stress".to_string())]).unwrap();
         let mut ratchet = Ratchet::try_new(5, 0, Payoff::Thresholds(thresholds)).unwrap();
 
-        assert_eq!(ratchet.check().unwrap(), Outcome::NoCheck);
+        assert_eq!(ratchet.check(&mut rng()).unwrap(), Outcome::NoCheck);
     }
 
     proptest! {
         #[test]
-        fn a_roll_hits_exactly_when_its_trigger_says_so(level in 0..=21_u32, trigger in triggers()) {
+        fn a_roll_hits_exactly_when_its_trigger_says_so(level in 0..=21_u32, trigger in triggers(), seed in any::<u64>()) {
             let check = check(
                 "1d20",
                 trigger,
                 vec![(1..=10, "a nosebleed"), (11..=20, "gain Paranoid")],
             );
 
+            let mut rng = Generator::seed_from_u64(seed);
             for _ in 0..20 {
-                match check.roll(level).unwrap() {
+                match check.roll(level, &mut rng).unwrap() {
                     Roll::Safe { roll } => {
                         prop_assert!(!hits(trigger, roll, level), "{trigger:?} at {level} was safe on {roll}");
                     }
@@ -884,12 +900,14 @@ mod tests {
             sides in 1..=20_u32,
             level in 0..=100_u32,
             trigger in triggers(),
+            seed in any::<u64>(),
         ) {
             let raw = format!("{n}d{sides}");
             let check = check(&raw, trigger, vec![(0..=100, "gain 5 stress")]);
 
+            let mut rng = Generator::seed_from_u64(seed);
             for _ in 0..20 {
-                let (Roll::Safe { roll } | Roll::Hit { roll, .. }) = check.roll(level).unwrap();
+                let (Roll::Safe { roll } | Roll::Hit { roll, .. }) = check.roll(level, &mut rng).unwrap();
 
                 prop_assert!((n..=n * sides).contains(&roll), "{raw} rolled {roll}");
             }

@@ -192,8 +192,16 @@ fn unchanged(
 mod tests {
     use std::collections::{BTreeSet, HashMap};
 
+    use rand::SeedableRng;
+
     use super::*;
     use crate::modules::draw::Draw;
+    use crate::modules::generator::Generator;
+
+    // Any seed will do: these check what a save keeps, not what was drawn.
+    fn rng() -> Generator {
+        Generator::seed_from_u64(0)
+    }
 
     fn session() -> SessionFile {
         let bag: Bag<Encounter> = Bag::try_new(
@@ -273,7 +281,7 @@ mod tests {
 
         // Unique, so one draw takes every copy of whichever entry came up:
         // 4 copies become 1 (common drawn) or 3 (rare drawn).
-        let drawn = bag.draw().unwrap();
+        let drawn = bag.draw(&mut rng()).unwrap();
         let left = bag.remaining();
         assert!(left < 4);
 
@@ -299,7 +307,12 @@ mod tests {
             ..session()
         };
 
-        let drawn = session.tables.get_mut("rumours").unwrap().draw().unwrap();
+        let drawn = session
+            .tables
+            .get_mut("rumours")
+            .unwrap()
+            .draw(&mut rng())
+            .unwrap();
 
         let mut back = round_trip(&session);
         let table = back.tables.get_mut("rumours").unwrap();
@@ -308,12 +321,12 @@ mod tests {
         // one, and then the table is empty.
         assert_eq!(table.remaining(), 1);
         assert_ne!(
-            table.draw().unwrap(),
+            table.draw(&mut rng()).unwrap(),
             drawn,
             "{} came back available",
             drawn.raw_text
         );
-        assert_eq!(table.draw(), None);
+        assert_eq!(table.draw(&mut rng()), None);
     }
 
     #[test]
@@ -364,7 +377,12 @@ mod tests {
     // The session after a draw from the bag, saved against `hash`.
     fn played(hash: &str) -> SessionFile {
         let mut tables = fresh(hash);
-        tables.bags.get_mut("artifacts").unwrap().draw().unwrap();
+        tables
+            .bags
+            .get_mut("artifacts")
+            .unwrap()
+            .draw(&mut rng())
+            .unwrap();
 
         round_trip(&SessionFile::capture(&tables))
     }
