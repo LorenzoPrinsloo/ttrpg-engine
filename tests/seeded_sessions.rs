@@ -30,13 +30,17 @@ fn setup() -> tempfile::TempDir {
     config
 }
 
-fn launch(config: &Path, sessions: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ttrpg-engine"))
-        .args(args)
+// The binary, pointed at the given `config` and `sessions` directories.
+fn binary(config: &Path, sessions: &Path) -> Command {
+    let mut binary = Command::new(env!("CARGO_BIN_EXE_ttrpg-engine"));
+    binary
         .env("MOTHERSHIP_TABLES", config)
-        .env("MOTHERSHIP_SESSIONS", sessions)
-        .output()
-        .unwrap()
+        .env("MOTHERSHIP_SESSIONS", sessions);
+    binary
+}
+
+fn launch(config: &Path, sessions: &Path, args: &[&str]) -> Output {
+    binary(config, sessions).args(args).output().unwrap()
 }
 
 // What the given one-shot command printed on stdout, having checked it
@@ -52,28 +56,30 @@ fn run(config: &Path, sessions: &Path, args: &[&str]) -> String {
 }
 
 // The commands a game runs, one process each, as someone at the table would.
-const GAME: [&[&str]; 5] = [
-    &["draw", "loot", "3"],
-    &["draw", "deck", "2"],
-    &["roll", "3d6"],
-    &["draw", "deck"],
-    &["draw", "loot", "2"],
+const GAME: [&str; 5] = [
+    "draw loot 3",
+    "draw deck 2",
+    "roll 3d6",
+    "draw deck",
+    "draw loot 2",
 ];
 
-// What each command of `GAME` printed, in a new session `name` started from
-// the given `seed`.
-fn play(config: &Path, sessions: &Path, name: &str, seed: &str) -> Vec<String> {
-    let mut printed = Vec::new();
-    for (index, command) in GAME.iter().enumerate() {
-        let mut args = vec!["--session", name];
-        // Only the first command seeds: after it, the session exists.
-        if index == 0 {
-            args.extend(["--seed", seed]);
-        }
-        args.extend(*command);
-        printed.push(run(config, sessions, &args));
-    }
-    printed
+// What each of the given `commands` printed, run one process each in a new
+// session `name` started from the given `seed`.
+fn play(config: &Path, sessions: &Path, name: &str, seed: &str, commands: &[&str]) -> Vec<String> {
+    commands
+        .iter()
+        .enumerate()
+        .map(|(index, command)| {
+            let mut args = vec!["--session", name];
+            // Only the first command seeds: after it, the session exists.
+            if index == 0 {
+                args.extend(["--seed", seed]);
+            }
+            args.extend(command.split(' '));
+            run(config, sessions, &args)
+        })
+        .collect()
 }
 
 #[test]
@@ -81,9 +87,9 @@ fn the_same_seed_plays_the_same_game() {
     let config = setup();
     let sessions = tempfile::tempdir().unwrap();
 
-    let first = play(config.path(), sessions.path(), "first", "42");
-    let second = play(config.path(), sessions.path(), "second", "42");
-    let other = play(config.path(), sessions.path(), "other", "43");
+    let first = play(config.path(), sessions.path(), "first", "42", &GAME);
+    let second = play(config.path(), sessions.path(), "second", "42", &GAME);
+    let other = play(config.path(), sessions.path(), "other", "43", &GAME);
 
     assert_eq!(first, second);
     assert_ne!(first, other);
@@ -123,21 +129,16 @@ fn a_restart_carries_on_where_the_generator_got_to() {
 
     // One process per command, so the generator goes through a save and a
     // load between each.
-    let restarted = play(config.path(), sessions.path(), "restarted", "7");
+    let restarted = play(config.path(), sessions.path(), "restarted", "7", &GAME);
 
     // The same commands in a single run, fed to the prompt.
-    let mut shell = Command::new(env!("CARGO_BIN_EXE_ttrpg-engine"))
+    let mut shell = binary(config.path(), sessions.path())
         .args(["--session", "single", "--seed", "7"])
-        .env("MOTHERSHIP_TABLES", config.path())
-        .env("MOTHERSHIP_SESSIONS", sessions.path())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let typed: String = GAME
-        .iter()
-        .map(|command| format!("{}\n", command.join(" ")))
-        .collect();
+    let typed: String = GAME.iter().map(|command| format!("{command}\n")).collect();
     std::io::Write::write_all(&mut shell.stdin.take().unwrap(), typed.as_bytes()).unwrap();
     let output = shell.wait_with_output().unwrap();
     let transcript = String::from_utf8_lossy(&output.stdout);
@@ -177,18 +178,11 @@ fn a_session_saved_before_seeds_still_loads() {
 // Runs each of `commands` as a one-shot command in session `game`, the first
 // seeded with 42.
 fn play_game(config: &Path, sessions: &Path, commands: &[&str]) {
-    for (index, command) in commands.iter().enumerate() {
-        let mut args = vec!["--session", "game"];
-        if index == 0 {
-            args.extend(["--seed", "42"]);
-        }
-        args.extend(command.split(' '));
-        run(config, sessions, &args);
-    }
+    play(config, sessions, "game", "42", commands);
 }
 
 fn history(config: &Path, sessions: &Path) -> String {
-    run(config, sessions, &["--session", "game", "history"])
+    game(config, sessions, "history")
 }
 
 fn header(sessions: &Path, file: &str) -> serde_json::Value {
@@ -503,4 +497,32 @@ fn a_log_with_no_session_file_opens_the_session_as_it_left_it() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), tables);
     assert_eq!(game(config.path(), reported.path(), "draw deck"), next);
+}
+
+#[test]
+fn rewinding_a_segment_copied_back_in_never_overwrites_an_archive() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+    play_game(config.path(), sessions.path(), &REWOUND[..2]);
+    game(config.path(), sessions.path(), "rewind 1");
+    game(config.path(), sessions.path(), "rewind 0");
+    let archived = |segment| {
+        let path = sessions.path().join(format!("game.{segment}.log"));
+        std::fs::read_to_string(path).unwrap()
+    };
+    let second = archived(2);
+
+    // Segment 1 back as the log, beside archives 1 and 2.
+    std::fs::write(sessions.path().join("game.log"), archived(1)).unwrap();
+    std::fs::remove_file(sessions.path().join("game.json")).unwrap();
+    game(config.path(), sessions.path(), "rewind 0");
+    game(config.path(), sessions.path(), "rewind 0");
+
+    assert_eq!(archived(2), second);
+    assert!(
+        header(sessions.path(), "game.log")["segment"]
+            .as_u64()
+            .unwrap()
+            > 3
+    );
 }

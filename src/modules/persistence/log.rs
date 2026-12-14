@@ -75,6 +75,10 @@ pub(crate) struct LogFile {
 #[derive(Clone, Debug)]
 pub(crate) struct Log {
     segment: Segment,
+    // A number past every segment there has been, for the next one to begin
+    // with. Not the segment's own number plus one: an archived segment
+    // copied back in as the log has later ones beside it.
+    next: u32,
     // Whether the file on disk is not this segment as it stands, so the next
     // change has to write it whole rather than append.
     unwritten: bool,
@@ -113,6 +117,15 @@ impl Segment {
         }
     }
 
+    // As the log's file has it: the header, then an entry a line.
+    pub(crate) fn to_lines(&self) -> Result<String, serde_json::Error> {
+        let Self { header, entries } = self;
+        let header = serde_json::to_string(header).map(|json| json + "\n");
+        std::iter::once(header)
+            .chain(entries.iter().map(Entry::to_line))
+            .collect()
+    }
+
     // Where the next command's entry goes.
     pub(crate) fn next_position(&self) -> Position {
         let Self { header, entries } = self;
@@ -121,6 +134,13 @@ impl Segment {
             segment: header.segment,
             offset,
         }
+    }
+}
+
+impl Entry {
+    // As a line of the log's file.
+    pub(crate) fn to_line(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(self).map(|json| json + "\n")
     }
 }
 
@@ -165,10 +185,12 @@ impl LogFile {
 }
 
 impl Log {
-    // A segment as its file has it: the next change is appended.
-    pub(crate) fn written(segment: Segment) -> Self {
+    // A segment as its file has it: the next change is appended. `next` is
+    // a number past every segment there has been.
+    pub(crate) fn written(segment: Segment, next: u32) -> Self {
         Self {
             segment,
+            next,
             unwritten: false,
         }
     }
@@ -176,9 +198,10 @@ impl Log {
     // A segment that isn't on disk as it stands, begun this run or read from
     // a cut-off file: the next change writes it whole. Waiting for one means
     // a session that is only looked at writes nothing.
-    pub(crate) fn unwritten(segment: Segment) -> Self {
+    pub(crate) fn unwritten(segment: Segment, next: u32) -> Self {
         Self {
             segment,
+            next,
             unwritten: true,
         }
     }
@@ -187,16 +210,35 @@ impl Log {
         &self.segment
     }
 
-    // Carries on in the given `segment` instead, written whole.
-    pub(crate) fn replace(&mut self, segment: Segment) -> Record<'_> {
-        self.segment = segment;
-        self.unwritten = false;
-        Record::Segment(&self.segment)
+    // Goes back to just after `offset`: a new segment from the same start,
+    // with the commands up to there, written whole. The one it replaces is
+    // archived as it is on disk. Gives where the session now is.
+    pub(crate) fn rewind(&mut self, offset: usize) -> (Record<'_>, Position) {
+        let Self {
+            segment,
+            next,
+            unwritten,
+        } = self;
+        segment.entries.truncate(offset);
+        segment.header.segment = *next;
+        segment.header.reason = Reason::Rewind;
+        *next += 1;
+        *unwritten = false;
+
+        let position = Position {
+            segment: segment.header.segment,
+            offset,
+        };
+        (Record::Segment(segment), position)
     }
 
     // Adds the given `entry`, and says what has to be written for it.
     pub(crate) fn push(&mut self, entry: Entry) -> Record<'_> {
-        let Self { segment, unwritten } = self;
+        let Self {
+            segment,
+            next: _,
+            unwritten,
+        } = self;
         segment.entries.push(entry);
 
         if std::mem::take(unwritten) {
@@ -255,15 +297,8 @@ mod tests {
         }
     }
 
-    // As the store writes it.
     fn lines(segment: &Segment) -> String {
-        let Segment { header, entries } = segment;
-        let header = serde_json::to_string(header).unwrap();
-        let entries: String = entries
-            .iter()
-            .map(|entry| serde_json::to_string(entry).unwrap() + "\n")
-            .collect();
-        format!("{header}\n{entries}")
+        segment.to_lines().unwrap()
     }
 
     #[test]
@@ -327,7 +362,7 @@ mod tests {
 
     #[test]
     fn the_first_change_writes_a_new_segment_whole_and_the_next_appends() {
-        let mut log = Log::unwritten(Segment::new(1, Reason::New, segment().header.start));
+        let mut log = Log::unwritten(Segment::new(1, Reason::New, segment().header.start), 2);
 
         let first = log.push(entry(1, "roll 1d6"));
         assert!(matches!(first, Record::Segment(segment) if segment.entries.len() == 1));
@@ -340,5 +375,30 @@ mod tests {
                 offset: 3
             }
         );
+    }
+
+    #[test]
+    fn a_rewind_keeps_the_commands_up_to_its_offset_in_a_segment_past_every_other() {
+        // Segment 3, copied back in beside archives up to 6.
+        let mut log = Log::written(segment(), 7);
+
+        let (Record::Segment(rewound), position) = log.rewind(1) else {
+            panic!("a rewind writes its segment whole");
+        };
+        assert_eq!(rewound.header.segment, 7);
+        assert_eq!(rewound.header.reason, Reason::Rewind);
+        assert_eq!(rewound.entries, [entry(1, "draw encounters 3")]);
+        assert_eq!(
+            position,
+            Position {
+                segment: 7,
+                offset: 1
+            }
+        );
+
+        let (Record::Segment(again), _) = log.rewind(0) else {
+            panic!("a rewind writes its segment whole");
+        };
+        assert_eq!(again.header.segment, 8);
     }
 }

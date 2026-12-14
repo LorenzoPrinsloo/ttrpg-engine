@@ -10,7 +10,7 @@ use crate::modules::draw::Draw;
 use crate::modules::encounters::Encounter;
 use crate::modules::generator::Generator;
 use crate::modules::markup::{self, DiceExpr};
-use crate::modules::persistence::{Entry, Log, Position, Reason, Record, Segment, SessionFile};
+use crate::modules::persistence::{Entry, Log, Position, Record, Segment, SessionFile};
 use crate::modules::players::Player;
 use crate::modules::ratchets::{Effects, Outcome, Ratchet, RowHits};
 use crate::modules::tables::Table;
@@ -137,8 +137,9 @@ struct Session<W> {
     // Every random choice the commands make comes from here.
     generator: Generator,
     // Whether a draw, check, push, pull, refill or reset reached anything
-    // since the last save. Rolling dice is a change too, but `step` sees
-    // that from the generator.
+    // since the last save, even if it left the session as it was, as
+    // refilling a full bag does. Anything else that moves the session, as
+    // rolling dice moves the generator, `step` sees from its fingerprint.
     changed: bool,
     // Where the commands' output goes.
     out: W,
@@ -170,8 +171,6 @@ impl Display for Label<'_> {
     }
 }
 
-// The commands take the session apart, so a name can borrow its entry from
-// `current` while they roll with `generator` and write to `out`.
 impl<W: Write> Session<W> {
     // The loader has already refused a name used twice, so every entry can be
     // reached by name.
@@ -183,6 +182,11 @@ impl<W: Write> Session<W> {
             changed: false,
             out,
         }
+    }
+
+    // The session as it stands, to save or to fingerprint.
+    fn capture(&self) -> SessionFile {
+        SessionFile::capture(&self.current, &self.generator)
     }
 
     // Runs the given `line`, then, if it changed anything, adds it to `log`
@@ -211,16 +215,19 @@ impl<W: Write> Session<W> {
             _ => {}
         }
 
-        let before = self.generator.clone();
+        let before = self.capture().state();
         let flow = self.command(line);
+        let unplaced = self.capture();
+        let state = unplaced.state();
 
-        if std::mem::take(&mut self.changed) || self.generator != before {
+        if std::mem::take(&mut self.changed) || state != before {
             let position = log.segment().next_position();
-            let unplaced = SessionFile::capture(&self.current, &self.generator);
+            let Position { segment: _, offset } = position;
+            let command = line.to_string();
             let entry = Entry {
-                offset: position.offset,
-                command: line.to_string(),
-                state: unplaced.state(),
+                offset,
+                command,
+                state,
             };
             save(log.push(entry), &unplaced.at(position));
         }
@@ -252,36 +259,22 @@ impl<W: Write> Session<W> {
 
         let kept = &entries[..offset];
         let start = &header.start;
-        let fresh = {
-            let mut fresh = self.original.clone();
-            start.clone().restore(&mut fresh);
-            fresh
+        let (current, generator) = match replay(start, &self.original, kept) {
+            Ok(replayed) => replayed,
+            Err(diverged) => {
+                say!(self.out, "cannot rewind: {diverged}");
+                return;
+            }
         };
-        let (current, generator) =
-            match replay(fresh, start.generator.clone(), &self.original, kept) {
-                Ok(replayed) => replayed,
-                Err(diverged) => {
-                    say!(self.out, "cannot rewind: {diverged}");
-                    return;
-                }
-            };
 
         let what = kept
             .last()
             .map_or_else(|| "the start".to_string(), |entry| entry.command.clone());
-        let rewound = Segment {
-            entries: kept.to_vec(),
-            ..Segment::new(header.segment + 1, Reason::Rewind, start.clone())
-        };
-        let position = Position {
-            segment: rewound.header.segment,
-            offset,
-        };
 
         self.current = current;
         self.generator = generator;
-        let file = SessionFile::capture(&self.current, &self.generator).at(position);
-        save(log.replace(rewound), &file);
+        let (record, position) = log.rewind(offset);
+        save(record, &self.capture().at(position));
         say!(self.out, "rewound to {offset} ({what})");
     }
 
@@ -348,71 +341,59 @@ impl<W: Write> Session<W> {
     // `draw <name> [count]`
     fn draw(&mut self, rest: &str) {
         let (name, count) = split_count(rest);
-        let Self {
-            current,
-            original: _,
-            generator,
-            changed,
-            out,
-        } = self;
-
-        match resolve(current, name, out) {
-            Some(Found::Bag(name, bag)) => draw_from(name, bag, count, generator, out),
-            Some(Found::Table(name, table)) => draw_from(name, table, count, generator, out),
+        match resolve(&mut self.current, name, &mut self.out) {
+            Some(Found::Bag(name, bag)) => {
+                draw_from(name, bag, count, &mut self.generator, &mut self.out);
+            }
+            Some(Found::Table(name, table)) => {
+                draw_from(name, table, count, &mut self.generator, &mut self.out);
+            }
             Some(Found::Ratchet(label, _)) => {
                 say!(
-                    out,
+                    self.out,
                     "{label} is a ratchet, `check {label}` rolls against its level"
                 );
                 return;
             }
             None => return,
         }
-        *changed = true;
+        self.changed = true;
     }
 
     // `check <name>`: rolls a ratchet's check against its level, or each
     // player's copy for `*/ratchet`. Only a hit is recorded, though a miss
     // that rolled dice still saves, for the generator.
     fn check(&mut self, name: &str) {
-        let Self {
-            current,
-            original: _,
-            generator,
-            changed,
-            out,
-        } = self;
-
-        let ratchets = resolve_ratchets(current, name, out);
+        let ratchets = resolve_ratchets(&mut self.current, name, &mut self.out);
         // Counted rather than `any`, which would stop at the first hit.
         let recorded = ratchets
             .into_iter()
-            .map(|(label, ratchet)| roll_check(label, ratchet, generator, out))
+            .map(|(label, ratchet)| roll_check(label, ratchet, &mut self.generator, &mut self.out))
             .filter(|recorded| *recorded)
             .count();
         if recorded > 0 {
-            *changed = true;
+            self.changed = true;
         }
     }
 
     // `effects <name>`: what a ratchet has done so far. Only looks, so it
     // never saves.
     fn effects(&mut self, name: &str) {
-        let Self {
-            current,
-            original: _,
-            generator: _,
-            changed: _,
-            out,
-        } = self;
-
-        match resolve(current, name, out) {
+        match resolve(&mut self.current, name, &mut self.out) {
             Some(Found::Ratchet(label, ratchet)) => {
-                say!(out, "{}: {}", label.to_string().red(), level_text(ratchet));
-                print_effects(ratchet, out);
+                say!(
+                    self.out,
+                    "{}: {}",
+                    label.to_string().red(),
+                    level_text(ratchet)
+                );
+                print_effects(ratchet, &mut self.out);
             }
             Some(Found::Bag(name, _) | Found::Table(name, _)) => {
-                say!(out, "{name} is not a ratchet, `draw {name}` draws from it");
+                say!(
+                    self.out,
+                    "{name} is not a ratchet, `draw {name}` draws from it"
+                );
             }
             None => {}
         }
@@ -421,127 +402,110 @@ impl<W: Write> Session<W> {
     // `push <name> <amount>` and `pull <name> <amount>`, where the amount is a
     // number or a dice expression, rolled once for each ratchet it moves.
     fn shift(&mut self, rest: &str, direction: Direction) {
-        let Self {
-            current,
-            original: _,
-            generator,
-            changed,
-            out,
-        } = self;
-
         let Some((name, expr)) = rest.rsplit_once(' ') else {
-            say!(out, "name a ratchet and how far, as in `push bends 1d10`");
+            say!(
+                self.out,
+                "name a ratchet and how far, as in `push bends 1d10`"
+            );
             return;
         };
         let Some(dice) = DiceExpr::parse(expr) else {
-            say!(out, "{expr:?} is not a dice expression, try `1d10` or `3`");
+            say!(
+                self.out,
+                "{expr:?} is not a dice expression, try `1d10` or `3`"
+            );
             return;
         };
 
-        let ratchets = resolve_ratchets(current, name.trim(), out);
+        let ratchets = resolve_ratchets(&mut self.current, name.trim(), &mut self.out);
         // Counted rather than `any`, which would stop at the first to move.
         let moved = ratchets
             .into_iter()
             .map(|(label, ratchet)| {
-                let rolled = dice.eval(generator);
-                move_level(label, ratchet, expr, rolled, direction, out)
+                let rolled = dice.eval(&mut self.generator);
+                move_level(label, ratchet, expr, rolled, direction, &mut self.out)
             })
             .filter(|moved| *moved)
             .count();
         if moved > 0 {
-            *changed = true;
+            self.changed = true;
         }
     }
 
     // `refill [name]`, or everything when no name is given.
     fn refill(&mut self, name: &str) {
-        let Self {
-            current,
-            original: _,
-            generator: _,
-            changed,
-            out,
-        } = self;
-
         if name.is_empty() {
-            for (name, bag) in &mut current.bags {
-                refill_one(name, bag, out);
+            for (name, bag) in &mut self.current.bags {
+                refill_one(name, bag, &mut self.out);
             }
-            for (name, table) in &mut current.tables {
-                refill_one(name, table, out);
+            for (name, table) in &mut self.current.tables {
+                refill_one(name, table, &mut self.out);
             }
-            *changed = true;
+            self.changed = true;
             return;
         }
 
-        match resolve(current, name, out) {
-            Some(Found::Bag(name, bag)) => refill_one(name, bag, out),
-            Some(Found::Table(name, table)) => refill_one(name, table, out),
+        match resolve(&mut self.current, name, &mut self.out) {
+            Some(Found::Bag(name, bag)) => refill_one(name, bag, &mut self.out),
+            Some(Found::Table(name, table)) => refill_one(name, table, &mut self.out),
             // Only by name: a bare `refill` is for the tables, and leaves
             // ratchets where the game has put them.
             Some(Found::Ratchet(label, ratchet)) => {
                 ratchet.clear();
                 say!(
-                    out,
+                    self.out,
                     "{label} is back to level {} with no hits recorded",
                     ratchet.level()
                 );
             }
             None => return,
         }
-        *changed = true;
+        self.changed = true;
     }
 
     // `reset [name]`, or everything when no name is given. Unlike `refill`,
     // which puts every entry back, this goes back to the file: one that
     // starts with `remaining` or `used` set starts that way again.
     fn reset(&mut self, name: &str) {
-        let Self {
-            current,
-            original,
-            generator: _,
-            changed,
-            out,
-        } = self;
-
         if name.is_empty() {
-            *current = original.clone();
-            *changed = true;
-            say!(out, "everything is back to how its file has it");
+            self.current = self.original.clone();
+            self.changed = true;
+            say!(self.out, "everything is back to how its file has it");
             return;
         }
 
-        match resolve(current, name, out) {
+        match resolve(&mut self.current, name, &mut self.out) {
             Some(Found::Bag(name, bag)) => {
-                let file = original.bags.get(name);
+                let file = self.original.bags.get(name);
                 *bag = file
                     .expect("internal error: every bag comes from the config")
                     .clone();
-                say!(out, "{name} is back to how its file has it");
+                say!(self.out, "{name} is back to how its file has it");
             }
             Some(Found::Table(name, table)) => {
-                let file = original.tables.get(name);
+                let file = self.original.tables.get(name);
                 *table = file
                     .expect("internal error: every table comes from the config")
                     .clone();
-                say!(out, "{name} is back to how its file has it");
+                say!(self.out, "{name} is back to how its file has it");
             }
             Some(Found::Ratchet(label, ratchet)) => {
                 let file = match label.player {
-                    Some(player) => original
+                    Some(player) => self
+                        .original
                         .players
                         .get(player)
                         .and_then(|owner| owner.ratchets.get(label.ratchet)),
-                    None => original.ratchets.get(label.ratchet),
+                    None => self.original.ratchets.get(label.ratchet),
                 };
                 *ratchet = file
                     .expect("internal error: every ratchet comes from the config")
                     .clone();
-                say!(out, "{label} is back to how its files have it");
+                say!(self.out, "{label} is back to how its files have it");
             }
             None => return,
         }
-        *changed = true;
+        self.changed = true;
     }
 }
 
@@ -797,17 +761,20 @@ fn draw_from(
     }
 }
 
-// `"artifacts 3"` splits into `("artifacts", 3)`; anything without a trailing
-// number keeps its whole text and draws once.
-// Runs the given `entries` again from `current` and `generator`, without
+// Runs the given `entries` again from `start` laid over `original`, without
 // output, checking that each leaves the session as the log says it did.
 // Gives the session as the last of them left it.
 pub(crate) fn replay(
-    current: Tables,
-    generator: Generator,
+    start: &SessionFile,
     original: &Tables,
     entries: &[Entry],
 ) -> Result<(Tables, Generator), Diverged> {
+    let current = {
+        let mut current = original.clone();
+        start.clone().restore(&mut current);
+        current
+    };
+    let generator = start.generator.clone();
     let mut session = Session::new(current, original.clone(), generator, io::sink());
 
     for Entry {
@@ -817,7 +784,7 @@ pub(crate) fn replay(
     } in entries
     {
         session.command(command);
-        let replayed = SessionFile::capture(&session.current, &session.generator).state();
+        let replayed = session.capture().state();
         if replayed != *state {
             return Err(Diverged {
                 offset: *offset,
@@ -860,6 +827,8 @@ fn history(segment: &Segment, out: &mut impl Write) {
     }
 }
 
+// `"artifacts 3"` splits into `("artifacts", 3)`; anything without a trailing
+// number keeps its whole text and draws once.
 fn split_count(rest: &str) -> (&str, usize) {
     match rest.rsplit_once(' ') {
         Some((name, count)) => match count.parse() {
@@ -1256,9 +1225,8 @@ mod tests {
     }
 
     // A log beginning where the given `session` is now.
-    fn log(session: &Quiet) -> Log {
-        let start = SessionFile::capture(&session.current, &session.generator);
-        Log::unwritten(Segment::new(1, Reason::New, start))
+    fn log<W: Write>(session: &Session<W>) -> Log {
+        Log::unwritten(Segment::new(1, Reason::New, session.capture()), 2)
     }
 
     #[test]
@@ -1321,7 +1289,7 @@ mod tests {
         for line in lines {
             session.step(line, &mut log, &mut |_: Record<'_>, _: &SessionFile| ());
         }
-        let saved = SessionFile::capture(&session.current, &session.generator);
+        let saved = session.capture();
         serde_json::to_string(&saved).unwrap()
     }
 
@@ -1345,14 +1313,13 @@ mod tests {
         let current = session().current;
         let generator = Generator::seed_from_u64(7);
         let session = Session::new(current.clone(), current, generator, Vec::new());
-        let start = SessionFile::capture(&session.current, &session.generator);
-        let log = Log::unwritten(Segment::new(1, Reason::New, start));
+        let log = log(&session);
         (session, log)
     }
 
     // The fingerprint of the given `session` as it stands.
-    fn state<W>(session: &Session<W>) -> String {
-        SessionFile::capture(&session.current, &session.generator).state()
+    fn state<W: Write>(session: &Session<W>) -> String {
+        session.capture().state()
     }
 
     // Runs the given `line`, and gives how many saves it made and what it
@@ -1456,7 +1423,7 @@ mod tests {
         let before = state(&session);
         let mut tampered = log.segment().clone();
         tampered.entries[1].state = "0".repeat(16);
-        let mut log = Log::written(tampered);
+        let mut log = Log::written(tampered, 2);
 
         let (saves, said) = hear(&mut session, &mut log, "rewind 3");
 

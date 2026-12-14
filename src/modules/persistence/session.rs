@@ -78,10 +78,20 @@ impl SessionFile {
     // The fingerprint the log keeps of the session. Its place in the log is
     // left out: replay can't know it in advance, and doesn't need to.
     pub(crate) fn state(&self) -> String {
-        let unplaced = Self {
-            log: None,
-            ..self.clone()
-        };
+        // Taken apart in full, so a field added to the file has to be thought
+        // about here too.
+        let Self {
+            version,
+            generator,
+            log: _,
+            config_hashes,
+            bags,
+            tables,
+            ratchets,
+            players,
+        } = self;
+        let game = (bags, tables, ratchets, players);
+        let unplaced = (version, generator, config_hashes, game);
         let json = serde_json::to_vec(&unplaced)
             .expect("internal error: a session file has only string keys to serialise");
         fingerprint(&json)

@@ -48,23 +48,17 @@ pub(crate) fn open(
     original: &Tables,
     fresh: Generator,
 ) -> Result<Opened, OpenError> {
-    let saved = store
-        .load(name)
-        .map_err(|source| OpenError::Store { source })?;
+    let saved = store.load(name)?;
     let log = store.read_log(name);
-    let path = store
-        .log_path(name)
-        .map_err(|source| OpenError::Store { source })?;
-    let archived = store
-        .last_archive(name)
-        .map_err(|source| OpenError::Store { source })?;
+    let path = store.log_path(name)?;
+    let archived = store.last_archive(name)?;
 
     let placed = saved.as_ref().and_then(|saved| saved.log);
     let next = next_segment(archived, placed, &log);
 
     let Some(saved) = saved else {
         return match log {
-            Ok(Some(file)) => from_log(file, original, path),
+            Ok(Some(file)) => from_log(file, original, next, path),
             Ok(None) => {
                 let log = begin(original, &fresh, next, Reason::New);
                 Ok(Opened {
@@ -81,16 +75,11 @@ pub(crate) fn open(
     let generator = saved.generator.clone();
     let (current, restored) = {
         let mut current = original.clone();
-        let notes = saved.restore(&mut current);
+        let notes = saved.clone().restore(&mut current);
         (current, notes)
     };
 
-    // Saved before sessions kept a log: its first segment starts here.
-    let carried = placed.map_or(Err(Restart::quietly(Reason::New)), |position| {
-        carry_on(position, log, &current, &generator, original, &path)
-    });
-
-    let opened = match carried {
+    let opened = match carry_on(&saved, log, original, next, &path) {
         Ok(opened) => opened,
         Err(Restart { reason, note }) => {
             let log = begin(&current, &generator, next, reason);
@@ -107,17 +96,21 @@ pub(crate) fn open(
     Ok(Opened { notes, ..opened })
 }
 
-// The log on disk, carried on from `current` and `generator`, saved at
-// `position`, if it can be. Commands the session file missed, when the
-// program stopped between writing the log and saving, are replayed.
+// The log on disk, carried on from the given `saved` session file, if it can
+// be. Commands the file missed, when the program stopped between writing the
+// log and saving, are replayed. `next` is a number past every segment there
+// has been.
 fn carry_on(
-    position: Position,
+    saved: &SessionFile,
     log: Result<Option<LogFile>, StoreError>,
-    current: &Tables,
-    generator: &Generator,
     original: &Tables,
+    next: u32,
     path: &Path,
 ) -> Result<Opened, Restart> {
+    // Saved before sessions kept a log: its first segment starts here.
+    let Some(position) = saved.log else {
+        return Err(Restart::quietly(Reason::New));
+    };
     let LogFile { segment, cut } = match log {
         Ok(Some(file)) => file,
         Ok(None) => return Err(Restart::unusable("it is missing")),
@@ -155,15 +148,14 @@ fn carry_on(
     }
 
     let missed = &segment.entries[position.offset..];
-    let (current, generator) = shell::replay(current.clone(), generator.clone(), original, missed)
-        .map_err(Restart::unusable)?;
+    let (current, generator) = shell::replay(saved, original, missed).map_err(Restart::unusable)?;
     let replayed = match missed.len() {
         0 => None,
         1 => Some("replayed 1 command the last save missed".to_string()),
         count => Some(format!("replayed {count} commands the last save missed")),
     };
 
-    let (log, cut) = resume(segment, cut, path);
+    let (log, cut) = resume(segment, cut, next, path);
     let notes = cut.into_iter().chain(replayed).collect();
     Ok(Opened {
         current,
@@ -175,7 +167,12 @@ fn carry_on(
 
 // A session with a log and no file, as a bug report arrives: rebuilt by
 // replaying the log from its start.
-fn from_log(file: LogFile, original: &Tables, path: PathBuf) -> Result<Opened, OpenError> {
+fn from_log(
+    file: LogFile,
+    original: &Tables,
+    next: u32,
+    path: PathBuf,
+) -> Result<Opened, OpenError> {
     let LogFile { segment, cut } = file;
     let Header {
         segment: _,
@@ -192,18 +189,13 @@ fn from_log(file: LogFile, original: &Tables, path: PathBuf) -> Result<Opened, O
         return Err(OpenError::Config { path });
     }
 
-    let fresh = {
-        let mut fresh = original.clone();
-        start.clone().restore(&mut fresh);
-        fresh
-    };
-    let replayed = shell::replay(fresh, start.generator.clone(), original, &segment.entries);
+    let replayed = shell::replay(start, original, &segment.entries);
     let (current, generator) = match replayed {
         Ok(replayed) => replayed,
         Err(source) => return Err(OpenError::Replay { path, source }),
     };
 
-    let (log, cut) = resume(segment, cut, &path);
+    let (log, cut) = resume(segment, cut, next, &path);
     let notes = cut.into_iter().collect();
     Ok(Opened {
         current,
@@ -216,22 +208,22 @@ fn from_log(file: LogFile, original: &Tables, path: PathBuf) -> Result<Opened, O
 // The given `segment` to carry on in, with a note if the last line of its
 // file was cut off. Then it is written whole with the next change, so
 // nothing is appended to the half line.
-fn resume(segment: Segment, cut: bool, path: &Path) -> (Log, Option<String>) {
+fn resume(segment: Segment, cut: bool, next: u32, path: &Path) -> (Log, Option<String>) {
     if !cut {
-        return (Log::written(segment), None);
+        return (Log::written(segment, next), None);
     }
     let note = format!(
         "{}: the last line was cut off, and is dropped",
         path.display()
     );
-    (Log::unwritten(segment), Some(note))
+    (Log::unwritten(segment, next), Some(note))
 }
 
 // A new segment, numbered `number`, beginning from `current` and
 // `generator`. Nothing is written until something changes.
 fn begin(current: &Tables, generator: &Generator, number: u32, reason: Reason) -> Log {
     let start = SessionFile::capture(current, generator);
-    Log::unwritten(Segment::new(number, reason, start))
+    Log::unwritten(Segment::new(number, reason, start), number + 1)
 }
 
 // A number past every segment there has been: archived, on disk, or named by
@@ -247,6 +239,12 @@ fn next_segment(
         Ok(Some(file)) => known.max(file.segment.header.segment) + 1,
         Ok(None) => known + 1,
         Err(_) => known + 2,
+    }
+}
+
+impl From<StoreError> for OpenError {
+    fn from(source: StoreError) -> Self {
+        Self::Store { source }
     }
 }
 
@@ -329,13 +327,9 @@ mod tests {
     fn segment(original: &Tables, number: u32, count: usize) -> Segment {
         let mut segment = Segment::new(number, Reason::New, SessionFile::capture(original, &rng()));
         for offset in 1..=count {
-            let command = format!("roll {offset}d6");
-            let entry = Entry {
-                offset,
-                command,
-                state: String::new(),
-            };
-            segment.entries.push(entry);
+            segment
+                .entries
+                .push(entry(offset, &format!("roll {offset}d6")));
         }
         segment
     }
@@ -362,15 +356,22 @@ mod tests {
         open(&fixture.store, "game", &fixture.original, rng()).unwrap()
     }
 
+    // An entry with no fingerprint, which no session has: replaying it
+    // always differs.
+    fn entry(offset: usize, command: &str) -> Entry {
+        let command = command.to_string();
+        Entry {
+            offset,
+            command,
+            state: String::new(),
+        }
+    }
+
     // Whether the next change writes the whole segment, rather than
     // appending to the file on disk.
     fn unwritten(log: &mut Log) -> bool {
-        let entry = Entry {
-            offset: log.segment().next_position().offset,
-            command: "roll 1d6".to_string(),
-            state: String::new(),
-        };
-        matches!(log.push(entry), Record::Segment(_))
+        let offset = log.segment().next_position().offset;
+        matches!(log.push(entry(offset, "roll 1d6")), Record::Segment(_))
     }
 
     #[test]

@@ -80,22 +80,19 @@ impl SessionStore {
     // a game, not an error.
     pub(crate) fn load(&self, name: &str) -> Result<Option<SessionFile>, StoreError> {
         let path = self.path(name)?;
-
-        let source = match std::fs::read_to_string(&path) {
-            Ok(source) => source,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(source) => return Err(StoreError::Io { path, source }),
+        let Some(source) = contents(&path)? else {
+            return Ok(None);
         };
         let json = |source| StoreError::Json {
             path: path.clone(),
             source,
         };
 
-        let header: Header = serde_json::from_str(&source).map_err(json)?;
-        if header.version > SessionFile::VERSION {
+        let format: FormatVersion = serde_json::from_str(&source).map_err(json)?;
+        if format.version > SessionFile::VERSION {
             return Err(StoreError::Version {
                 path: path.clone(),
-                found: header.version,
+                found: format.version,
                 supported: SessionFile::VERSION,
             });
         }
@@ -117,11 +114,8 @@ impl SessionStore {
     // `None` when `name` has no log yet.
     pub(crate) fn read_log(&self, name: &str) -> Result<Option<LogFile>, StoreError> {
         let path = self.log_path(name)?;
-
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(source) => return Err(StoreError::Io { path, source }),
+        let Some(text) = contents(&path)? else {
+            return Ok(None);
         };
 
         LogFile::parse(&text)
@@ -174,14 +168,14 @@ impl SessionStore {
             path: path.clone(),
             source,
         };
-        let line = serde_json::to_string(entry).map_err(|source| StoreError::Json {
+        let line = entry.to_line().map_err(|source| StoreError::Json {
             path: path.clone(),
             source,
         })?;
 
         // Never created here: a log without its header line can't be read.
         let mut file = OpenOptions::new().append(true).open(&path).map_err(io)?;
-        file.write_all(format!("{line}\n").as_bytes()).map_err(io)?;
+        file.write_all(line.as_bytes()).map_err(io)?;
         file.sync_data().map_err(io)?;
         Ok(())
     }
@@ -192,13 +186,13 @@ impl SessionStore {
     // for it.
     fn write_log(&self, name: &str, segment: &Segment) -> Result<(), StoreError> {
         let path = self.log_path(name)?;
-        let Segment { header, entries } = segment;
+        let number = segment.header.segment;
 
         let current = match self.read_log(name) {
             Ok(current) => current.map(|current| current.segment.header.segment),
-            Err(_) => Some(header.segment.saturating_sub(1)),
+            Err(_) => Some(number.saturating_sub(1)),
         };
-        if let Some(current) = current.filter(|current| *current != header.segment) {
+        if let Some(current) = current.filter(|current| *current != number) {
             let archive = self.archive_path(name, current)?;
             std::fs::rename(&path, &archive).map_err(|source| StoreError::Io {
                 path: archive,
@@ -206,14 +200,10 @@ impl SessionStore {
             })?;
         }
 
-        let lines = std::iter::once(serde_json::to_string(header))
-            .chain(entries.iter().map(serde_json::to_string))
-            .map(|line| line.map(|line| line + "\n"))
-            .collect::<Result<String, _>>()
-            .map_err(|source| StoreError::Json {
-                path: path.clone(),
-                source,
-            })?;
+        let lines = segment.to_lines().map_err(|source| StoreError::Json {
+            path: path.clone(),
+            source,
+        })?;
 
         self.replace(&path, lines.as_bytes())?;
         Ok(())
@@ -240,6 +230,19 @@ impl SessionStore {
     }
 }
 
+// The text of the file at `path`, `None` when there is no file yet: a new
+// session, not an error.
+fn contents(path: &Path) -> Result<Option<String>, StoreError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(StoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
 // Pure, so the order can be tested without touching the environment. An
 // override is taken as given, like `MOTHERSHIP_TABLES`.
 fn sessions_dir(from_env: Option<OsString>, data: Option<PathBuf>) -> Result<PathBuf, StoreError> {
@@ -254,7 +257,7 @@ fn sessions_dir(from_env: Option<OsString>, data: Option<PathBuf>) -> Result<Pat
 // are ignored, so a file from a newer build would otherwise load with its new
 // data quietly dropped, and the next save would erase it.
 #[derive(Deserialize)]
-struct Header {
+struct FormatVersion {
     version: u32,
 }
 
@@ -346,14 +349,21 @@ mod tests {
     fn segment(number: u32, commands: &[&str]) -> Segment {
         let mut segment = Segment::new(number, Reason::New, session(SessionFile::VERSION));
         for command in commands {
-            let entry = Entry {
-                offset: segment.next_position().offset,
-                command: command.to_string(),
-                state: String::new(),
-            };
+            let entry = entry(segment.next_position().offset, command);
             segment.entries.push(entry);
         }
         segment
+    }
+
+    // An entry with no fingerprint: these check what the store writes, not
+    // what replays.
+    fn entry(offset: usize, command: &str) -> Entry {
+        let command = command.to_string();
+        Entry {
+            offset,
+            command,
+            state: String::new(),
+        }
     }
 
     fn commands(store: &SessionStore, name: &str) -> Vec<String> {
@@ -378,18 +388,14 @@ mod tests {
     fn a_segment_is_written_whole_and_entries_appended_after_it() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path());
-        let mut log = Log::unwritten(segment(1, &[]));
-        let entry = |offset| {
-            let command = format!("roll {offset}d6");
-            Entry {
-                offset,
-                command,
-                state: String::new(),
-            }
-        };
+        let mut log = Log::unwritten(segment(1, &[]), 2);
 
-        store.record("game", log.push(entry(1))).unwrap();
-        store.record("game", log.push(entry(2))).unwrap();
+        store
+            .record("game", log.push(entry(1, "roll 1d6")))
+            .unwrap();
+        store
+            .record("game", log.push(entry(2, "roll 2d6")))
+            .unwrap();
 
         assert_eq!(commands(&store, "game"), ["roll 1d6", "roll 2d6"]);
         assert!(store.exists("game").unwrap());
@@ -399,15 +405,10 @@ mod tests {
     fn an_entry_is_never_appended_to_a_log_that_is_not_there() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(dir.path());
-        let mut log = Log::written(segment(1, &[]));
-        let entry = Entry {
-            offset: 1,
-            command: "roll 1d6".to_string(),
-            state: String::new(),
-        };
+        let mut log = Log::written(segment(1, &[]), 2);
 
         let error = store
-            .record("game", log.push(entry))
+            .record("game", log.push(entry(1, "roll 1d6")))
             .unwrap_err()
             .to_string();
 

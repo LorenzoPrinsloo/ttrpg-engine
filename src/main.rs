@@ -199,7 +199,7 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Result<Options, String> {
-        Options::parse(args.iter().map(|arg| arg.to_string()).collect())
+        Options::parse(words(args))
     }
 
     fn words(args: &[&str]) -> Vec<String> {
