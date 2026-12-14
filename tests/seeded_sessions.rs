@@ -142,6 +142,10 @@ fn a_restart_carries_on_where_the_generator_got_to() {
     std::io::Write::write_all(&mut shell.stdin.take().unwrap(), typed.as_bytes()).unwrap();
     let output = shell.wait_with_output().unwrap();
     let transcript = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        transcript.contains(r#"session "single", seed 7"#),
+        "{transcript}"
+    );
 
     // Each one-shot answer turns up, in order, in the single run's transcript.
     let mut rest = transcript.as_ref();
@@ -151,6 +155,21 @@ fn a_restart_carries_on_where_the_generator_got_to() {
             .unwrap_or_else(|| panic!("{answer:?} is not in what is left of\n{rest}"));
         rest = &rest[at + answer.len()..];
     }
+}
+
+#[test]
+fn a_session_started_without_a_seed_says_the_seed_that_plays_it_again() {
+    let config = setup();
+    let sessions = tempfile::tempdir().unwrap();
+
+    let unseeded: Vec<_> = GAME
+        .iter()
+        .map(|command| game(config.path(), sessions.path(), command))
+        .collect();
+    let seed = game(config.path(), sessions.path(), "seed");
+    let replayed = play(config.path(), sessions.path(), "again", seed.trim(), &GAME);
+
+    assert_eq!(replayed, unseeded);
 }
 
 #[test]

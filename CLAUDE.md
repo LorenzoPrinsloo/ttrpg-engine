@@ -33,7 +33,8 @@ sessions directory (default: platform data dir + `ttrpg-engine/sessions`).
   named `alice/bends` at the prompt). A ratchet any player names has no
   shared copy.
 - `src/modules/generator.rs` – `Generator`, the one seeded generator a
-  session draws everything from, saved with it.
+  session draws everything from, saved with it along with its seed, which the
+  shell shows so a player can start the same game again.
 - `src/modules/persistence/` – `SessionFile` (what is saved, `capture`/`restore`),
   the command log (`Segment`, `Entry`, `Log`) and `SessionStore` (atomic save,
   versioned load, log append and archive).

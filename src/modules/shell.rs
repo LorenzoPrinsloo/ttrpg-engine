@@ -38,6 +38,7 @@ const HELP: &str = "\
 **render** *markup*   preview a markup string
 **history**         the commands that changed this session, numbered
 **rewind** *n*        back to just after command n, or the start for 0
+**seed**            the seed this session began from, for --seed to play it again
 **quit**            leave, as does ctrl-D
 
 A player's own copy of a ratchet is named *player/ratchet*, as in **check** *alice/bends*.
@@ -283,6 +284,7 @@ impl<W: Write> Session<W> {
             "reset" => self.reset(rest),
             "roll" => roll(rest, &mut self.generator, &mut self.out),
             "render" => say!(self.out, "{}", markup::render(rest, &mut self.generator)),
+            "seed" => say!(self.out, "{}", self.generator.seed()),
             "quit" | "exit" | "q" => return Flow::Quit,
             _ => say!(self.out, "unknown command {head:?}, try `help`"),
         }
@@ -1430,6 +1432,18 @@ mod tests {
                 "4  draw rumours"
             ]
         );
+    }
+
+    #[test]
+    fn the_seed_is_said_and_not_recorded() {
+        let (mut session, mut log) = heard();
+        played(&mut session, &mut log);
+        let seed = session.generator.seed();
+
+        let (saves, said) = hear(&mut session, &mut log, "seed");
+
+        assert_eq!(said, format!("{seed}\n"));
+        assert_eq!(saves, 0);
     }
 
     #[test]

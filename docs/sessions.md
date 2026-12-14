@@ -18,10 +18,18 @@ ttrpg-engine draw art                    # no flag: the session called "default"
 
 ### Seeds
 
-Every random choice a session makes, which marble, which row, every die, comes from one generator that is saved with the session. A new session's generator is seeded by the operating system, so each game draws differently. `--seed` starts a new session from a seed of your own instead, and the same seed and commands always give the same game:
+Every random choice a session makes, which marble, which row, every die, comes from one generator that is saved with the session. The generator starts from a seed, a whole number, and the same seed and commands always give the same game. A new session takes a random seed from the operating system, so each game draws differently, or `--seed` gives one of your own:
 
 ```sh
 ttrpg-engine --session repro --seed 42 draw encounters 3
+```
+
+Every session keeps its seed. The shell shows it when it starts, and `seed` prints it, so any game can be played again from the beginning:
+
+```text
+$ ttrpg-engine --session derelict seed
+8812739104659270013
+$ ttrpg-engine --session derelict-again --seed 8812739104659270013 draw encounters 3
 ```
 
 A seed only starts a session. For one that already exists, `--seed` is refused with status 2, and the session is left as it was:
@@ -32,7 +40,7 @@ cannot seed session "derelict": it already exists, pick a new --session name
 
 ## When it saves
 
-After every command that changes something, the session is saved straight away: `draw`, `push`, `pull`, `refill`, `reset`, and anything that rolls dice, which is `check`, `roll`, and `render` with dice in it. A roll changes the session even when nothing else does, because the generator has moved on, and the next roll has to carry on from there. Quitting any way at all, even closing the terminal, loses nothing. Commands that only look (`tables`, `effects`, `history`, `help`) don't save.
+After every command that changes something, the session is saved straight away: `draw`, `push`, `pull`, `refill`, `reset`, and anything that rolls dice, which is `check`, `roll`, and `render` with dice in it. A roll changes the session even when nothing else does, because the generator has moved on, and the next roll has to carry on from there. Quitting any way at all, even closing the terminal, loses nothing. Commands that only look (`tables`, `effects`, `history`, `seed`, `help`) don't save.
 
 ```text
 $ ttrpg-engine --session derelict draw encounters 3
@@ -170,12 +178,12 @@ Sessions are kept apart from the config, so drawing doesn't keep changing files 
 
 ## What's in a session file
 
-A session file has the same shape as the TOML files, as JSON, plus the generator, how far through the log it is, and a fingerprint of each config file:
+A session file has the same shape as the TOML files, as JSON, plus the generator and its seed, how far through the log it is, and a fingerprint of each config file:
 
 ```json
 {
   "version": 3,
-  "generator": { "s": [10480902020225809365, 444675446249520128, 10583861007572998461, 12153875327870212966] },
+  "generator": { "seed": 42, "rng": { "s": [10480902020225809365, 444675446249520128, 10583861007572998461, 12153875327870212966] } },
   "log": { "segment": 2, "offset": 2 },
   "config_hashes": {
     "bags/artifacts.toml": "c6c5ae1bcad5b1bb",
@@ -239,12 +247,12 @@ Players are the one exception to "the same shape as the TOML files". A player fi
 A log is [JSON Lines](https://jsonlines.org/). The first line says which segment it is, the program version that wrote it, why it began, and the whole session as it began. Then there's a line for each command:
 
 ```json
-{"segment":2,"program":"0.1.0","reason":"rewind","start":{"version":3,"generator":{"s":[…]},"…":"…"}}
+{"segment":2,"program":"0.1.0","reason":"rewind","start":{"version":3,"generator":{"seed":42,"rng":{"s":[…]}},"…":"…"}}
 {"offset":1,"command":"draw encounters 3","state":"9f3c2a1be0d4471c"}
 {"offset":2,"command":"push alice/bends 1d10","state":"0b7e55d01c93a2f4"}
 ```
 
-A session file in format 2, from before sessions kept a generator and a log, still loads. It gets a fresh generator, and its first log starts.
+A session file in format 2, from before sessions kept a generator and a log, still loads. It gets a fresh generator with a random seed, and its first log starts.
 
 ## Editing config files between sessions
 

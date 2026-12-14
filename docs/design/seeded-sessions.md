@@ -34,15 +34,18 @@ die in an encounter's text, `roll`, and ratchet checks. So:
 
 ### Seeds
 
-- A new session takes a random seed from the operating system, as now. Nothing
-  changes for players.
+- Every session has a seed, a whole number up to 2^64 − 1. A new session takes
+  a random one from the operating system unless `--seed` gives it. The player
+  can always see it: the shell shows it when it starts
+  (`…, session "derelict", seed 8812…`), and `seed` prints it, so any game can
+  be started again from the beginning.
 - `--seed N` (`N` up to 2^64 − 1) starts a new session from seed `N`. Like
   `--session`, it goes before the command:
   `ttrpg-engine --session repro --seed 42 draw encounters`.
 - `--seed` for a session that already exists is refused with exit status 2:
   `cannot seed session "derelict": it already exists, pick a new --session name`.
   Reseeding would make its log impossible to replay.
-- The generator's state is saved with the session. Quitting and starting again
+- The generator's state is saved with the session, along with its seed. Quitting and starting again
   carries on with the same next numbers: restarting is not a reroll.
 - `reset` puts bags and tables back as their files have them. The generator
   carries on; resetting it too would replay the same draws.
@@ -149,7 +152,7 @@ log:
 ```json
 {
   "version": 3,
-  "generator": { "s": [1, 2, 3, 4] },
+  "generator": { "seed": 42, "rng": { "s": [1, 2, 3, 4] } },
   "log": { "segment": 3, "offset": 4 },
   "config_hashes": { "…": "…" },
   "bags": { "…": "…" }
@@ -160,7 +163,7 @@ A log is JSON Lines. The first line is the segment's header, then one line per
 command:
 
 ```json
-{"segment":3,"program":"0.1.0","reason":"version","start":{"version":3,"generator":{"s":[1,2,3,4]},"…":"…"}}
+{"segment":3,"program":"0.1.0","reason":"version","start":{"version":3,"generator":{"seed":42,"rng":{"s":[1,2,3,4]}},"…":"…"}}
 {"offset":1,"command":"draw encounters 3","state":"9f3c2a1be0d4471c"}
 {"offset":2,"command":"push */bends","state":"0b7e55d01c93a2f4"}
 ```
@@ -227,6 +230,9 @@ Each can be checked by running the binary against temporary directories:
 10. A format 2 session file loads and starts a log.
 11. One-shot commands still print only their answer on stdout. Every note above
     goes to stderr.
+12. A session started without `--seed` prints its seed for `seed`, and a new
+    session started with `--seed` and that number prints the same output for
+    the same commands.
 
 ## Decided questions
 
@@ -243,6 +249,13 @@ These were open when the spec was agreed; each went with its proposal.
 3. **Should archived segments ever be cleaned up?** Not for now: they're small
    (a session file and a line per command) and kept forever. A `prune` command
    could come later.
+
+Found in review, after the spec was agreed:
+
+4. **How does a player learn a session's seed?** At first they couldn't: only
+   the generator's state was saved, and a session started without `--seed` had
+   no seed at all. Now the generator is always built from a seed and keeps it,
+   so the seed is saved and replayed with it, and the shell and `seed` show it.
 
 ## Slices
 

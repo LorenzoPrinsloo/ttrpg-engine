@@ -55,8 +55,8 @@ fn main() {
         std::process::exit(2);
     }
 
-    // Seeded by the operating system unless asked otherwise, so each new
-    // session draws differently.
+    // A seed of the operating system's choosing unless asked otherwise, so
+    // each new session draws differently, and shows the seed to play again.
     let fresh = seed.map_or_else(rand::make_rng, Generator::seed_from_u64);
 
     // A session that is there but will not load stops the start: carrying on
@@ -76,12 +76,13 @@ fn main() {
     if args.is_empty() {
         println!("{SPLASH}");
         println!(
-            "{} bags, {} tables, {} ratchets and {} players from {}, session {name:?}",
+            "{} bags, {} tables, {} ratchets and {} players from {}, session {name:?}, seed {}",
             current.bags.len(),
             current.tables.len(),
             current.ratchets.len(),
             current.players.len(),
-            root.display()
+            root.display(),
+            generator.seed()
         );
     }
 
